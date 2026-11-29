@@ -1,0 +1,130 @@
+[
+  {
+    "id": "78edd5bbcfcbe9764000b72d",
+    "name": "Филадельфия лайт",
+    "description": "Рис, нори, сыр сливочный, лосось, огурец",
+    "category": "Роллы",
+    "priceKopecks": 59900,
+    "imageUrl": "/media/78edd5bbcfcbe9764000b72d.webp"
+  },
+  {
+    "id": "c3304abc3c0e98bcaed9e727",
+    "name": "Калифорния",
+    "description": "Рис, нори, икра масага, краб п/ф, огурец",
+    "category": "Роллы",
+    "priceKopecks": 52000,
+    "imageUrl": "/media/c3304abc3c0e98bcaed9e727.webp"
+  },
+  {
+    "id": "36c919693226ed6f5e1747ca",
+    "name": "Пепперони",
+    "description": "Тесто, соус томатный, сыр моцарелла, колбаса пепперони",
+    "category": "Пицца",
+    "priceKopecks": 76000,
+    "imageUrl": "/media/36c919693226ed6f5e1747ca.webp"
+  },
+  {
+    "id": "0ff5b5f31f681bafc60ffca2",
+    "name": "Мини-сет",
+    "description": "Запеченные мини роллы с крабом, курицей, томаго, мини роллы с лососем, огурцом (30 шт)",
+    "category": "Наборы",
+    "priceKopecks": 135000,
+    "imageUrl": "/media/0ff5b5f31f681bafc60ffca2.webp"
+  },
+  {
+    "id": "60f93e1263fb836e2d30b125",
+    "name": "Клюквенный морс",
+    "description": "500 мл",
+    "category": "Напитки",
+    "priceKopecks": 11000,
+    "imageUrl": "/media/60f93e1263fb836e2d30b125.webp"
+  },
+  {
+    "id": "24dea6afd50b08ef463c4a3e",
+    "name": "Филадельфия с авокадо",
+    "description": "Рис, нори, сыр сливочный, лосось, авокадо",
+    "category": "Роллы",
+    "priceKopecks": 69900,
+    "imageUrl": "/media/24dea6afd50b08ef463c4a3e.webp"
+  },
+  {
+    "id": "2ce7158d97569bebbec2329d",
+    "name": "Кальцоне",
+    "description": "Тесто, соус томатный, ветчина, сыр чеддер, лук зеленый, сыр пармезан, грибы шампиньоны",
+    "category": "Пицца",
+    "priceKopecks": 53000,
+    "imageUrl": "/media/2ce7158d97569bebbec2329d.webp"
+  },
+  {
+    "id": "ce8848020b1cb453abf53580",
+    "name": "Горячий сет",
+    "description": "Акито, Цунами, Тайфун (24шт)",
+    "category": "Наборы",
+    "priceKopecks": 149900,
+    "imageUrl": "/media/ce8848020b1cb453abf53580.webp"
+  },
+  {
+    "id": "fc78398645d55f0d69d5539b",
+    "name": "Филадельфия",
+    "description": "Рис, нори, сыр сливочный, лосось, огурец",
+    "category": "Роллы",
+    "priceKopecks": 68000,
+    "imageUrl": "/media/fc78398645d55f0d69d5539b.webp"
+  },
+  {
+    "id": "e15be95fd70a45924589cb4d",
+    "name": "Маргарита",
+    "description": "Тесто, томатный соус, сыр моцарелла",
+    "category": "Пицца",
+    "priceKopecks": 59000,
+    "imageUrl": "/media/e15be95fd70a45924589cb4d.webp"
+  },
+  {
+    "id": "92f6f28713a08f7abdf015ae",
+    "name": "Калифорния трио",
+    "description": "Запечённая Калифорния (соус Яки), Запечённая калифорния в кунжуте (соус Сырный), Запечённая Калифорния спайси (соус Спайси) (24 шт)",
+    "category": "Наборы",
+    "priceKopecks": 156500,
+    "imageUrl": "/media/92f6f28713a08f7abdf015ae.webp"
+  },
+  {
+    "id": "524938b963e6a15b14ca0f25",
+    "name": "Морс из чёрной смородины",
+    "description": "500 мл",
+    "category": "Напитки",
+    "priceKopecks": 11000,
+    "imageUrl": "/media/524938b963e6a15b14ca0f25.webp"
+  },
+  {
+    "id": "3357dd88af278e3a1aa27658",
+    "name": "Калифорния в кунжуте",
+    "description": "Рис, нори, краб п/ф, кунжт белый, огурец",
+    "category": "Роллы",
+    "priceKopecks": 46500,
+    "imageUrl": "/media/3357dd88af278e3a1aa27658.webp"
+  },
+  {
+    "id": "bd6e95cfb1703a5d5839d6fa",
+    "name": "Жульен",
+    "description": "Тесто, соус сливочный, Сыр моцарелла ,лук красный, грибы шампиньоны, бедро куриное, томаты, укроп",
+    "category": "Пицца",
+    "priceKopecks": 68000,
+    "imageUrl": "/media/bd6e95cfb1703a5d5839d6fa.webp"
+  },
+  {
+    "id": "027b6925acb2a75a1eaae485",
+    "name": "Чизкейк малиновый",
+    "description": "",
+    "category": "Десерты",
+    "priceKopecks": 29000,
+    "imageUrl": "/media/027b6925acb2a75a1eaae485.webp"
+  },
+  {
+    "id": "1fde348fb58bc4e4022e2d8f",
+    "name": "Бананас с клубникой",
+    "description": "Сыр сливочный, клубничный топинг, банан, спринг тесто, ананас",
+    "category": "Десерты",
+    "priceKopecks": 28500,
+    "imageUrl": "/media/1fde348fb58bc4e4022e2d8f.webp"
+  }
+]

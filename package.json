@@ -1,0 +1,23 @@
+{
+  "name": "order-guide",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "engines": {
+    "node": "^22.18.0 || >=24.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"npm run dev -w @order-guide/backend\" \"npm run dev -w @order-guide/frontend\"",
+    "llm:check": "npm run llm:check -w @order-guide/backend",
+    "embeddings:check": "npm run embeddings:check -w @order-guide/backend --",
+    "check": "npm run check --workspaces",
+    "build": "npm run build --workspaces",
+    "start": "npm run start -w @order-guide/backend"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}

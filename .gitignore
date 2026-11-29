@@ -1,0 +1,18 @@
+# Зависимости и сборка
+node_modules/
+dist/
+
+# Локальные данные и кэш моделей
+data/*.sqlite
+data/*.sqlite-*
+data/embedding-cache/
+
+# Локальные параметры и секреты
+.env
+.env.*
+!.env.example
+
+# Настройки WebStorm и локальные превью
+.idea/
+*.iml
+.visualizations/
