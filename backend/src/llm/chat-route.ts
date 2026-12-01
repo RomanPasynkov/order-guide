@@ -2,7 +2,6 @@ import type { FastifyInstance } from "fastify";
 import {
   CHAT_HISTORY_TURNS,
   CHAT_INPUT_LIMIT,
-  CHAT_PRODUCT_LIMIT,
   CHAT_REPLY_CONTEXT_LIMIT,
 } from "../contracts.ts";
 import type { ChatMessage } from "../contracts.ts";
@@ -37,7 +36,7 @@ export function registerChatRoute(
                 content: { type: "string", minLength: 1, maxLength: CHAT_REPLY_CONTEXT_LIMIT },
                 productIds: {
                   type: "array",
-                  maxItems: CHAT_PRODUCT_LIMIT * 2,
+                  maxItems: 10,
                   items: { type: "string", minLength: 1, maxLength: 100 },
                 },
               },

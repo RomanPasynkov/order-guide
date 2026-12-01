@@ -1,7 +1,8 @@
-import { CHAT_PRODUCT_LIMIT } from "../contracts.ts";
 import { loadEmbedder } from "../embeddings/model.ts";
 import type { FactProduct, openKnowledgeStore, RankedProduct, SearchContext } from "./store.ts";
 import { openSqliteVecSearch } from "./sqlite-vec-search.ts";
+
+const MENU_SEARCH_LIMIT = 5;
 
 function readLimit(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const limit = Number(env[name]?.trim() || fallback);
@@ -26,7 +27,7 @@ export function createRetriever(
   let encoder: ReturnType<typeof loadEmbedder> | undefined;
   const limits = {
     rules: readLimit(env, "ORDER_GUIDE_RULES_LIMIT", 3),
-    products: Math.min(readLimit(env, "ORDER_GUIDE_PRODUCTS_LIMIT", CHAT_PRODUCT_LIMIT), CHAT_PRODUCT_LIMIT),
+    products: Math.min(readLimit(env, "ORDER_GUIDE_PRODUCTS_LIMIT", MENU_SEARCH_LIMIT), MENU_SEARCH_LIMIT),
     ingredients: 2,
   };
   const databaseSearch = databasePath === ":memory:" ? undefined : openSqliteVecSearch(databasePath);

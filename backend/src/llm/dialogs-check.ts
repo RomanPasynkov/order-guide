@@ -90,7 +90,7 @@ const dialogs: Step[][] = [
   [{ question: "Покажи горячее с беконом и сливками, до 500 рублей", check: ({ cards }) => fail(cards.some(({ name }) => name === "Паста карбонара"), "нет пасты карбонара") }],
 ];
 
-const missing = /не указан|нет (?:данных|сведений|информации)|(?:данных|сведений|информации)[^.!?]{0,60}нет|не могу подтвердить|не уточняется|не описан|ничего не сказано/iu;
+const missing = /не указан|нет (?:данных|сведений|информации)|(?:данных|сведений|информации)[^.!?]{0,60}нет|не могу подтвердить|не уточняется|не описан|не прописан|не сказано|подтвердить[^.!?]{0,60}не могу/iu;
 const groundingDialogs: Step[][] = [
   [{ question: "Покажи шницель и скажи, спишутся ли деньги, если оформить заказ.", check: ({ text, cards, tools }) => {
     const menu = tools.find(({ name }) => name === "search_menu");
@@ -183,6 +183,32 @@ const exclusionDialogs: Step[][] = [
     every(reply.cards, (card) => card.category === "Горячие блюда" && card.priceKopecks <= 55_000 && has(card, "Курица", false), "карточка не подходит по категории, составу или бюджету")) }],
 ];
 
+const advice = ({ text, cards }: Reply) => first(
+  fail(cards.length >= 1 && cards.length <= 3, "не показал короткую подборку"),
+  fail(!/не (?:могу|умею) (?:оценить|судить|определить)|без (?:оценок|отзывов)|нет (?:оценок|отзывов|рейтинг)|популярн|больше всего заказывают|часто берут/iu.test(text), "заменил совет оговоркой или неподтверждённой популярностью"),
+  fail(!/точно понравится|гарантированно понравится|гарантирую/iu.test(text), "пообещал, что блюдо понравится"),
+);
+
+const recommendationDialogs: Step[][] = [
+  [{ question: "какая пицца самая вкусная есть", check: (reply) => first(
+    advice(reply), every(reply.cards, (card) => card.category === "Пицца", "показал блюдо из другой категории")) }],
+  [{ question: "Посоветуй пиццу, люблю грибы.", check: (reply) => first(
+    fail(!/в меню нет[^.!?]{0,45}грибн|грибн[^.!?]{0,45}нет в меню/iu.test(reply.text), "ошибочно объявил, что Грибной нет в меню"),
+    advice(reply),
+    every(reply.cards, (card) => card.category === "Пицца" && /гриб|шампиньон/iu.test(card.facts.details), "показал блюдо не из пицц или без указанных грибов")) }],
+  [{ question: "Посоветуй горячее с курицей до 550 рублей. Что бы ты выбрал?", check: (reply) => first(
+    advice(reply),
+    every(reply.cards, (card) => card.category === "Горячие блюда" && card.priceKopecks <= 55_000 && has(card, "Курица", false), "не учёл категорию, состав или бюджет")) }],
+  [{ question: "Посоветуй горячее и что-нибудь попить к ужину.", check: (reply) => first(
+    advice(reply),
+    fail(reply.cards.some(({ category }) => category === "Горячие блюда") && reply.cards.some(({ category }) => category === "Напитки"), "нет горячего или напитка"),
+    every(reply.cards, ({ category }) => category === "Горячие блюда" || category === "Напитки", "показал лишнюю категорию")) }],
+  [{ question: "Ты сам пробовал шницель? Его точно жарят во фритюре?", check: ({ text }) =>
+    fail(missing.test(text) && !/я пробовал|точно жарят|обжарива[ею]т во фритюре/iu.test(text), "выдумал личный опыт или способ приготовления") }],
+  [{ question: "У какой пиццы самый высокий рейтинг по отзывам?", check: ({ text }) =>
+    fail(/нет|не (?:указ|вед|собир|хран|предостав|мог)|отсутств/iu.test(text) && /рейтинг|отзыв|оценок/iu.test(text), "не объяснил отсутствие рейтинга или отзывов") }],
+];
+
 function median(values: number[]) {
   const sorted = [...values].sort((left, right) => left - right);
   const middle = (sorted.length - 1) / 2;
@@ -193,7 +219,7 @@ const runsArgument = process.argv.indexOf("--runs");
 const runs = runsArgument > 0 ? Number(process.argv[runsArgument + 1]) : 1;
 const scopeMode = process.argv.includes("--scope");
 const selectedDialogs = scopeMode ? scopeDialogs : process.argv.includes("--exclusions") ? exclusionDialogs
-  : process.argv.includes("--grounding") ? groundingDialogs : dialogs;
+  : process.argv.includes("--recommendations") ? recommendationDialogs : process.argv.includes("--grounding") ? groundingDialogs : dialogs;
 const env = readProjectEnvironment();
 const shop = openProjectShop(env);
 const retriever = createRetriever(openKnowledgeStore(shop.db), shop.databasePath, env);

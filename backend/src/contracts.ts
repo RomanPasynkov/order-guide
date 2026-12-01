@@ -41,7 +41,7 @@ export interface Checkout {
 export const CHAT_INPUT_LIMIT = 4000;
 export const CHAT_REPLY_CONTEXT_LIMIT = 12000;
 export const CHAT_HISTORY_TURNS = 6;
-export const CHAT_PRODUCT_LIMIT = 5;
+export const CHAT_PRODUCT_LIMIT = 3;
 
 export interface ChatMessage {
   role: "user" | "assistant";

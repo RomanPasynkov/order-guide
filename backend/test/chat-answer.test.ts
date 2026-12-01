@@ -30,26 +30,23 @@ const sauce = dish("sauce", "Соевый соус", "Добавки и соус
 const ranked = [pizza, carbonara, schnitzel, teriyaki, nuggets, sauce].map((product, index) => ({ ...product, score: 0.9 - index / 100 }));
 const categories = ["Пицца", "Горячие блюда", "Добавки и соусы"];
 
-test("answer blocks keep their order, use catalog data and allow at most five different cards", () => {
-  const extra = ["a", "b", "c", "d"].map((id) => dish(id, id, "Горячие блюда", 100, "Рис"));
+test("one answer shows one text and the first three distinct known cards in order", () => {
   const answer = chatAnswer(JSON.stringify({
-    blocks: [
-      { type: "text", text: "Вот горячее." },
-      { type: "products", ids: ["schnitzel", "orange-juice", "carbonara"], priceKopecks: 1 },
-      { type: "categories", categories: ["Выпечка"] },
-      { type: "products", ids: ["carbonara", "a", "b", "c", "d"] },
-    ],
-  }), [carbonara, schnitzel, ...extra], categories);
+    text: "  Вот горячее.  ",
+    productIds: ["schnitzel", "orange-juice", "schnitzel", "carbonara", "nuggets", "teriyaki", "pizza"],
+    priceKopecks: 1,
+  }), ranked);
   assert.deepEqual(answer?.blocks.map((block) => block.type === "products" ? block.products.map(({ id }) => id) : block), [
     { type: "text", text: "Вот горячее." },
-    ["schnitzel", "carbonara"],
-    { type: "categories", categories },
-    ["a", "b", "c"],
+    ["schnitzel", "carbonara", "nuggets"],
   ]);
   const card = answer?.blocks[1].type === "products" ? answer.blocks[1].products[0] : undefined;
   assert.deepEqual(card, { id: "schnitzel", name: "Шницель", category: "Горячие блюда", description: schnitzel.description, priceKopecks: 51_000, imageUrl: null });
   assert.equal(chatAnswer("Апельсиновый сок — 150 ₽.", [carbonara]), undefined);
-  assert.equal(chatAnswer('{"blocks":[{"type":"products","ids":["orange-juice"]}]}', [carbonara]), undefined);
+  assert.equal(chatAnswer('{"text":" ","productIds":["carbonara"]}', [carbonara]), undefined);
+  assert.deepEqual(chatAnswer('```json\n{"text":"Смотрите раздел «Меню».","productIds":[]}\n```', [])?.blocks, [
+    { type: "text", text: "Смотрите раздел «Меню»." },
+  ]);
 });
 
 test("glossary groups describe known and possible ingredients", () => {
@@ -144,7 +141,7 @@ test("the consultant supplies the search query and chooses from unfiltered catal
       assert.equal(result.found[0].price_rubles, 780);
       assert.match(result.found[3].contains, /кунжут/u);
       assert.equal(result.searches_left, 2);
-      return toolCall("answer", { blocks: [{ type: "text", text: "Шницель стоит 510 ₽." }, { type: "products", ids: ["schnitzel", "unknown"] }] });
+      return toolCall("answer", { text: "Шницель стоит 510 ₽.", productIds: ["schnitzel", "unknown"] });
     },
   ]);
   const retriever = fakeRetriever();
@@ -157,8 +154,37 @@ test("the consultant supplies the search query and chooses from unfiltered catal
   assert.deepEqual(Object.keys((searchSchema as { properties: object }).properties), ["category", "query"]);
   assert.deepEqual((searchSchema as { oneOf: object[] }).oneOf, [{ required: ["query"] }, { required: ["category"] }]);
   const answerSchema = JSON.stringify(calls[1].tools.find(({ function: { name } }) => name === "answer"));
-  assert.ok(answerSchema.includes('"enum":["pizza","carbonara","schnitzel","teriyaki","nuggets"]'));
+  const answerParameters = JSON.parse(answerSchema).function.parameters;
+  assert.deepEqual(answerParameters.required, ["text"]);
+  assert.deepEqual(Object.keys(answerParameters.properties), ["text", "productIds"]);
+  assert.equal(answerParameters.properties.productIds.maxItems, 3);
+  assert.deepEqual(answerParameters.properties.productIds.items.enum, ["pizza", "carbonara", "schnitzel", "teriyaki", "nuggets"]);
   assert.ok(String(calls[0].messages[0].content).includes("Горячие блюда (4 поз., 430–510 ₽)"));
+});
+
+test("only an explicit selection count changes the default card limit", async () => {
+  const scenarios = [
+    ["Посоветуй пиццу", 3],
+    ["Предложи до 550 рублей что-нибудь горячее", 3],
+    ["Покажи не больше двух вариантов", 2],
+    ["Подбери 4 разных блюда", 4],
+    ["Покажи пять разных пицц", 5],
+    ["Дай десять вариантов горячего", 5],
+  ] as const;
+  const selectedIds = ranked.map(({ id }) => id);
+
+  for (const [question, limit] of scenarios) {
+    const { model, calls } = scriptedModel([
+      () => toolCall("search_menu", { query: "горячее" }),
+      () => toolCall("answer", { text: "Вот подборка.", productIds: selectedIds }),
+    ]);
+    const { reply } = await consult(model, user(question), context());
+    const answerTool = calls[1].tools.find(({ function: { name } }) => name === "answer");
+    const parameters = answerTool?.function.parameters as { properties: { productIds: { maxItems: number } } };
+    assert.equal(parameters.properties.productIds.maxItems, limit, question);
+    const cards = reply?.blocks.find((block) => block.type === "products");
+    assert.deepEqual(cards?.products.map(({ id }) => id), selectedIds.slice(0, limit), question);
+  }
 });
 
 test("a menu search by category leaves composition checks to the model", async () => {
@@ -176,7 +202,7 @@ test("a menu search by category leaves composition checks to the model", async (
     ({ messages }) => {
       const result = JSON.parse(messages.at(-1)!.content);
       assert.match(result.found.find(({ id }: { id: string }) => id === "carbonara").composition, /лук/u);
-      return toolCall("answer", { blocks: [{ type: "products", ids: ["schnitzel"] }] });
+      return toolCall("answer", { text: "В составе шницеля лук не указан.", productIds: ["schnitzel"] });
     },
   ]);
   const { trace, reply } = await consult(model, user("Горячее без лука"), context(retriever));
@@ -190,7 +216,7 @@ test("after three searches the consultant must answer", async () => {
     () => toolCall("search_menu", { query: "паста" }),
     () => toolCall("search_menu", { query: "лапша" }),
     () => toolCall("search_rules", { query: "меню" }),
-    () => toolCall("answer", { blocks: [{ type: "text", text: "Подходящей пасты нет." }] }),
+    () => toolCall("answer", { text: "Подходящей пасты нет." }),
   ]);
   const retriever = fakeRetriever();
   const { reply } = await consult(model, user("Хочу пасту с морепродуктами"), context(retriever));
@@ -202,7 +228,7 @@ test("after three searches the consultant must answer", async () => {
 
 test("a final answer sent alongside a search waits for the model to read the results", async () => {
   const search = toolCall("search_menu", { query: "шницель" }, "search");
-  const early = toolCall("answer", { blocks: [{ type: "text", text: "У нас нет шницеля." }] }, "early");
+  const early = toolCall("answer", { text: "У нас нет шницеля." }, "early");
   const text = "Шницель стоит 510 ₽.";
   const { model } = scriptedModel([
     () => ({ content: "", toolCalls: [...search.toolCalls, ...early.toolCalls] }),
@@ -212,7 +238,7 @@ test("a final answer sent alongside a search waits for the model to read the res
       assert.ok(JSON.parse(found.content).found.some(({ id }: { id: string }) => id === "schnitzel"));
       assert.equal(retry.role === "tool" && retry.tool_call_id, "early");
       assert.match(JSON.parse(retry.content).error, /Прочитай результаты/u);
-      return toolCall("answer", { blocks: [{ type: "text", text }] });
+      return toolCall("answer", { text });
     },
   ]);
   const { reply, trace } = await consult(model, user("У вас есть шницель?"), context());
@@ -228,7 +254,7 @@ test("the model sees known ingredients and writes its own reply about an allergy
       assert.match(String(messages[0].content), /Для такого подбора не ищи и не показывай блюда/u);
       const { found } = JSON.parse(messages.at(-1)!.content);
       assert.match(found.find(({ id }: { id: string }) => id === "teriyaki").contains, /кунжут/u);
-      return toolCall("answer", { blocks: [{ type: "text", text }] });
+      return toolCall("answer", { text });
     },
   ]);
   const { reply } = await consult(model, user("Что есть с курицей? У меня аллергия на кунжут."), context());
@@ -237,7 +263,7 @@ test("the model sees known ingredients and writes its own reply about an allergy
 
 test("cards from earlier turns are available for a follow-up after a text-only answer", async () => {
   const { model, calls } = scriptedModel([
-    () => toolCall("answer", { blocks: [{ type: "text", text: "Из этих — наггетсы." }, { type: "products", ids: ["nuggets"] }] }),
+    () => toolCall("answer", { text: "Из этих — наггетсы.", productIds: ["nuggets"] }),
   ]);
   const messages: ChatMessage[] = [
     { role: "user", content: "Горячее с курицей" },
@@ -256,7 +282,7 @@ test("cards from earlier turns are available for a follow-up after a text-only a
 
 test("the chat route validates history, passes card IDs and reports unusable model output", async (t) => {
   const answers = [
-    () => toolCall("answer", { blocks: [{ type: "text", text: "Деньги не списываются." }] }),
+    () => toolCall("answer", { text: "Деньги не списываются." }),
     () => ({ content: "просто текст", toolCalls: [] }),
   ];
   let mode = 0;
@@ -272,7 +298,7 @@ test("the chat route validates history, passes card IDs and reports unusable mod
     method: "POST", url: "/api/chat",
     payload: { messages: [
       { role: "user", content: "Привет" },
-      { role: "assistant", content: "Здравствуйте!", productIds: ["nuggets"] },
+      { role: "assistant", content: "Здравствуйте!", productIds: ranked.slice(0, 5).map(({ id }) => id) },
       { role: "user", content: "Деньги спишут?" },
     ] },
   });
@@ -292,7 +318,7 @@ test("the server leaves a text-only model answer without cards even when the dis
   const text = "Паста карбонара стоит 460 ₽.";
   const { model } = scriptedModel([
     () => toolCall("search_menu", { query: "паста карбонара" }),
-    () => toolCall("answer", { blocks: [{ type: "text", text }] }),
+    () => toolCall("answer", { text }),
   ]);
   const { reply } = await consult(model, user("Сколько стоит паста карбонара?"), context());
   assert.deepEqual(reply?.blocks, [{ type: "text", text }]);
@@ -300,7 +326,7 @@ test("the server leaves a text-only model answer without cards even when the dis
 
 test("a named dish from a previous turn is displayed only when the model includes its ID", async () => {
   const text = "Дешевле всего — Наггетсы куриные за 430 ₽.";
-  const { model } = scriptedModel([() => toolCall("answer", { blocks: [{ type: "text", text }] })]);
+  const { model } = scriptedModel([() => toolCall("answer", { text })]);
   const { reply } = await consult(model, [
     { role: "user", content: "Горячее с курицей" },
     { role: "assistant", content: "Вот варианты.", productIds: ["schnitzel", "nuggets"] },
