@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readProjectEnvironment } from "../local-environment.ts";
 
 export const modelName = "Xenova/multilingual-e5-small";
 export const dimensions = 384;
@@ -13,7 +14,50 @@ export function dot(left: Float32Array, right: Float32Array): number {
   return left.reduce((sum, value, index) => sum + value * right[index], 0);
 }
 
-export async function loadEmbedder(offline = true) {
+export function openRemoteEmbedder(endpoint: string) {
+  const url = new URL(endpoint);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("ORDER_GUIDE_EMBEDDINGS_URL должен быть HTTP(S)-адресом сервиса эмбеддингов.");
+  }
+
+  return {
+    async encode(kind: "query" | "passage", texts: string[]): Promise<Float32Array[]> {
+      if (!texts.length) return [];
+      const input = kind === "query"
+        ? texts.map((text) => `Instruct: Retrieve relevant restaurant menu items, ingredients or service rules for the customer request.\nQuery: ${text}`)
+        : texts;
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new Error(`Сервис эмбеддингов вернул HTTP ${response.status}.`);
+      const body: { data?: { index?: unknown; embedding?: unknown }[] } = await response.json();
+      if (!Array.isArray(body?.data) || body.data.length !== texts.length) {
+        throw new Error("Сервис эмбеддингов вернул неверное число векторов.");
+      }
+      const entries = new Map(body.data.map((entry) => [entry?.index, entry?.embedding]));
+      return texts.map((_, index) => {
+        const values = entries.get(index);
+        if (!Array.isArray(values) || values.length !== dimensions || !values.every(Number.isFinite)) {
+          throw new Error(`Сервис эмбеддингов должен вернуть ${dimensions} конечных чисел на запрос.`);
+        }
+        const vector = Float32Array.from(values);
+        const length = Math.sqrt(dot(vector, vector));
+        if (!Number.isFinite(length) || length === 0) throw new Error("Некорректная норма эмбеддинга.");
+        return vector.map((value) => value / length);
+      });
+    },
+    dispose: async () => {},
+  };
+}
+
+export async function loadEmbedder(
+  offline = true,
+  remoteUrl: string | null | undefined = readProjectEnvironment().ORDER_GUIDE_EMBEDDINGS_URL,
+) {
+  if (remoteUrl?.trim()) return openRemoteEmbedder(remoteUrl.trim());
   const useCache = requiredFiles.every((name) => existsSync(join(cachedModel, name)));
   if (offline && !useCache) {
     throw new Error("Кэш модели неполный. Сначала выполните npm run embeddings:check с доступом к сети.");

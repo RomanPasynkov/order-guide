@@ -35,7 +35,7 @@ export function createRetriever(
   async function encode(query: string) {
     const { fragments, products, ingredients } = store.counts();
     if (!databaseSearch || !(fragments || products || ingredients)) return undefined;
-    encoder ??= loadEmbedder().catch((error: unknown) => {
+    encoder ??= loadEmbedder(true, env.ORDER_GUIDE_EMBEDDINGS_URL ?? null).catch((error: unknown) => {
       encoder = undefined;
       throw error;
     });
