@@ -5,7 +5,7 @@
     "description": "Рис, нори, сыр сливочный, лосось, огурец",
     "category": "Роллы",
     "priceKopecks": 59900,
-    "imageUrl": "/media/78edd5bbcfcbe9764000b72d.webp"
+    "imageUrl": "/media/78edd5bbcfcbe9764000b72d.png"
   },
   {
     "id": "c3304abc3c0e98bcaed9e727",
@@ -13,7 +13,7 @@
     "description": "Рис, нори, икра масага, краб п/ф, огурец",
     "category": "Роллы",
     "priceKopecks": 52000,
-    "imageUrl": "/media/c3304abc3c0e98bcaed9e727.webp"
+    "imageUrl": "/media/c3304abc3c0e98bcaed9e727.png"
   },
   {
     "id": "36c919693226ed6f5e1747ca",
@@ -21,7 +21,7 @@
     "description": "Тесто, соус томатный, сыр моцарелла, колбаса пепперони",
     "category": "Пицца",
     "priceKopecks": 76000,
-    "imageUrl": "/media/36c919693226ed6f5e1747ca.webp"
+    "imageUrl": "/media/36c919693226ed6f5e1747ca.png"
   },
   {
     "id": "0ff5b5f31f681bafc60ffca2",
@@ -29,7 +29,7 @@
     "description": "Запеченные мини роллы с крабом, курицей, томаго, мини роллы с лососем, огурцом (30 шт)",
     "category": "Наборы",
     "priceKopecks": 135000,
-    "imageUrl": "/media/0ff5b5f31f681bafc60ffca2.webp"
+    "imageUrl": "/media/0ff5b5f31f681bafc60ffca2.png"
   },
   {
     "id": "60f93e1263fb836e2d30b125",
@@ -37,7 +37,7 @@
     "description": "500 мл",
     "category": "Напитки",
     "priceKopecks": 11000,
-    "imageUrl": "/media/60f93e1263fb836e2d30b125.webp"
+    "imageUrl": "/media/60f93e1263fb836e2d30b125.png"
   },
   {
     "id": "24dea6afd50b08ef463c4a3e",
@@ -45,7 +45,7 @@
     "description": "Рис, нори, сыр сливочный, лосось, авокадо",
     "category": "Роллы",
     "priceKopecks": 69900,
-    "imageUrl": "/media/24dea6afd50b08ef463c4a3e.webp"
+    "imageUrl": "/media/24dea6afd50b08ef463c4a3e.png"
   },
   {
     "id": "2ce7158d97569bebbec2329d",
@@ -61,7 +61,7 @@
     "description": "Акито, Цунами, Тайфун (24шт)",
     "category": "Наборы",
     "priceKopecks": 149900,
-    "imageUrl": "/media/ce8848020b1cb453abf53580.webp"
+    "imageUrl": "/media/ce8848020b1cb453abf53580.png"
   },
   {
     "id": "fc78398645d55f0d69d5539b",
@@ -77,7 +77,7 @@
     "description": "Тесто, томатный соус, сыр моцарелла",
     "category": "Пицца",
     "priceKopecks": 59000,
-    "imageUrl": "/media/e15be95fd70a45924589cb4d.webp"
+    "imageUrl": "/media/e15be95fd70a45924589cb4d.png"
   },
   {
     "id": "92f6f28713a08f7abdf015ae",
@@ -101,7 +101,7 @@
     "description": "Рис, нори, краб п/ф, кунжт белый, огурец",
     "category": "Роллы",
     "priceKopecks": 46500,
-    "imageUrl": "/media/3357dd88af278e3a1aa27658.webp"
+    "imageUrl": "/media/3357dd88af278e3a1aa27658.png"
   },
   {
     "id": "bd6e95cfb1703a5d5839d6fa",
@@ -109,7 +109,7 @@
     "description": "Тесто, соус сливочный, Сыр моцарелла ,лук красный, грибы шампиньоны, бедро куриное, томаты, укроп",
     "category": "Пицца",
     "priceKopecks": 68000,
-    "imageUrl": "/media/bd6e95cfb1703a5d5839d6fa.webp"
+    "imageUrl": "/media/bd6e95cfb1703a5d5839d6fa.png"
   },
   {
     "id": "027b6925acb2a75a1eaae485",
@@ -117,7 +117,7 @@
     "description": "",
     "category": "Десерты",
     "priceKopecks": 29000,
-    "imageUrl": "/media/027b6925acb2a75a1eaae485.webp"
+    "imageUrl": "/media/027b6925acb2a75a1eaae485.png"
   },
   {
     "id": "1fde348fb58bc4e4022e2d8f",
@@ -125,7 +125,7 @@
     "description": "Сыр сливочный, клубничный топинг, банан, спринг тесто, ананас",
     "category": "Десерты",
     "priceKopecks": 28500,
-    "imageUrl": "/media/1fde348fb58bc4e4022e2d8f.webp"
+    "imageUrl": "/media/1fde348fb58bc4e4022e2d8f.png"
   },
   {
     "id": "aab5e09b5c71b3ff52a8b4b0",
