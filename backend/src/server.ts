@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import staticFiles from "@fastify/static";
 import Fastify from "fastify";
@@ -7,6 +7,7 @@ import type { OrderStatus } from "./contracts.ts";
 import { createRetriever } from "./knowledge/retrieve.ts";
 import { openKnowledgeStore } from "./knowledge/store.ts";
 import { registerChatRoute } from "./llm/chat-route.ts";
+import { catalogOverview } from "./llm/consultant.ts";
 import { defaultApiPort, localHost, readPort, readProjectEnvironment } from "./local-environment.ts";
 import { dataDir, openProjectShop } from "./project-shop.ts";
 import { ShopError } from "./shop.ts";
@@ -78,7 +79,11 @@ app.patch<{ Params: { orderId: string }; Body: { status: OrderStatus } }>(
   },
   (request) => shop.setOrderStatus(Number(request.params.orderId), request.body.status),
 );
-registerChatRoute(app, retriever.search, shop.menuCategories);
+const categories = shop.menuCategories();
+const descriptions = JSON.parse(readFileSync(new URL("catalog-overview.json", dataDir), "utf8")) as Record<string, string>;
+registerChatRoute(app, {
+  retriever, categories, overview: catalogOverview(shop.menu(), categories, descriptions),
+});
 
 await app.register(staticFiles, {
   root: fileURLToPath(new URL("menu-images/", dataDir)),

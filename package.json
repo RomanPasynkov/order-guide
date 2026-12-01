@@ -15,6 +15,7 @@
     "embeddings:check": "npm run embeddings:check -w @order-guide/backend --",
     "knowledge:build": "npm run knowledge:build -w @order-guide/backend",
     "knowledge:check": "npm run knowledge:check -w @order-guide/backend --",
+    "dialogs:check": "npm run dialogs:check -w @order-guide/backend --",
     "check": "npm run check --workspaces",
     "build": "npm run build --workspaces",
     "start": "npm run start -w @order-guide/backend"

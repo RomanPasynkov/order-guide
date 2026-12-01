@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
-import { loadEmbedder } from "../embeddings/model.ts";
-import { chatAnswer } from "../llm/chat-answer.ts";
-import { chatMessages, experimentalMessages } from "../llm/chat-context.ts";
+import { dot, loadEmbedder } from "../embeddings/model.ts";
+import { readFileSync } from "node:fs";
+import { experimentalMessages } from "../llm/chat-context.ts";
+import { catalogOverview, consult } from "../llm/consultant.ts";
 import { createLanguageModel } from "../llm/config.ts";
 import { readProjectEnvironment } from "../local-environment.ts";
-import { openProjectShop } from "../project-shop.ts";
+import { dataDir, openProjectShop } from "../project-shop.ts";
 import { createRetriever } from "./retrieve.ts";
 import { openKnowledgeStore } from "./store.ts";
-import type { SearchContext } from "./store.ts";
+import type { KnowledgeArticle, RuleDocument, SearchContext } from "./store.ts";
 import { openSqliteVecSearch } from "./sqlite-vec-search.ts";
 
 const support = [
@@ -24,6 +25,12 @@ const support = [
   ["Будет ли меняться статус нового демо-заказа сам?", "order-accepted", "order-statuses"],
   ["Через сколько привезут заказ, если курьер уже назначен?", "courier-assigned", "order-statuses"],
   ["Можно ли увидеть, где сейчас едет курьер?", "courier-assigned", "order-statuses"],
+  ["Сколько стоит доставка и можно ли поменять адрес?", "delivery-limits", "demo-limits"],
+  ["Как связаться с оператором или службой поддержки?", "support-limits", "demo-limits"],
+  ["Есть ли у вас промокоды или скидки?", "promotions", "demo-limits"],
+  ["На какую дату актуальна цена на витрине?", "catalog-prices", "demo-limits"],
+  ["Можешь сам добавить блюдо мне в корзину и оформить заказ?", "consultant-access", "demo-limits"],
+  ["Хватит ли состава в карточках, чтобы выбрать блюдо при аллергии?", "allergy-limits", "demo-limits"],
 ] as const;
 
 const initialCatalog = [
@@ -72,13 +79,19 @@ async function check() {
   try {
     const store = openKnowledgeStore(shop.db);
     const counts = store.counts();
-    assert.ok(counts.fragments && counts.articles && counts.products, "Сначала выполните npm run knowledge:build.");
+    const sources = JSON.parse(readFileSync(new URL("knowledge.seed.json", dataDir), "utf8")) as KnowledgeArticle[];
+    const wholeArticles: RuleDocument[] = sources.map(({ id, title, sections }) => ({
+      id, title, articleId: id, variant: "article",
+      text: sections.map((section) => `${section.title}\n${section.text}`).join("\n\n"),
+    }));
+    assert.equal(counts.fragments, sources.flatMap(({ sections }) => sections).length, "Сначала выполните npm run knowledge:build.");
     assert.equal(counts.products, shop.menu().length * 4, "На каждое блюдо нужно четыре записи.");
     native = openSqliteVecSearch(shop.databasePath);
     console.log(`Векторный поиск SQLite: ${native.engine}.`);
 
     const embedder = await loadEmbedder();
     try {
+      const articleVectors = await embedder.encode("passage", wholeArticles.map(({ title, text }) => `${title}\n${text}`));
       const fragments: number[] = [];
       const articles: number[] = [];
       const products: number[] = [];
@@ -91,8 +104,9 @@ async function check() {
         const found = native.search(vector);
         sqlTimes.push(performance.now() - sqlStart);
         assert.equal(found.products.length, new Set(found.products.map(({ id }) => id)).size);
-        const articles = native.search(vector, "article", { rules: 3, products: 0 });
-        examples.set(question, { fragments: found, articles });
+        const rules = wholeArticles.map((article, index) => ({ ...article, score: dot(vector, articleVectors[index]) }))
+          .sort((left, right) => right.score - left.score || left.id.localeCompare(right.id)).slice(0, 3);
+        examples.set(question, { fragments: found, articles: { rules, products: [] } });
       }
 
       for (const [question, fragment, article] of support) {
@@ -116,6 +130,7 @@ async function check() {
 
       console.log(`Поддержка, фрагменты: top-1 ${summary(fragments, 1)}, top-3 ${summary(fragments, 3)}.`);
       console.log(`Поддержка, статьи: top-1 ${summary(articles, 1)}, top-3 ${summary(articles, 3)}.`);
+      console.log(`Сопоставимые 15 вопросов, фрагменты: top-1 ${summary(fragments.slice(0, 15), 1)}, top-3 ${summary(fragments.slice(0, 15), 3)}.`);
       console.log(`Меню: top-1 ${summary(products, 1)}, top-5 ${summary(products, 5)}.`);
       const firstMenu = products.slice(0, initialCatalog.length);
       const expandedMenu = products.slice(initialCatalog.length);
@@ -141,19 +156,20 @@ async function check() {
         const retriever = createRetriever(store, shop.databasePath, readProjectEnvironment());
         try {
           const categories = shop.menuCategories();
+          const descriptions = JSON.parse(readFileSync(new URL("catalog-overview.json", dataDir), "utf8")) as Record<string, string>;
+          const context = { retriever, categories, overview: catalogOverview(shop.menu(), categories, descriptions) };
           for (const question of [addedCatalog[0][0], addedCatalog[2][0], mixed, "Где посмотреть всё меню?", "Какие блюда можно заказать?"]) {
-            const context = await retriever.search(question);
-            const result = await model.generate(chatMessages([{ role: "user", content: question }], context, categories));
-            const answer = chatAnswer(result.text, context, categories);
-            assert.ok(answer, "Модель не вернула пригодных блоков ответа.");
-            const preview = answer.blocks.map((block) => {
+            const { reply, trace } = await consult(model, [{ role: "user", content: question }], context);
+            assert.ok(reply, "Модель не вернула пригодных блоков ответа.");
+            const preview = reply.blocks.map((block) => {
               switch (block.type) {
                 case "text": return block.text;
                 case "categories": return block.categories.join(", ");
                 case "products": return block.products.map(({ name, priceKopecks }) => `[Карточка] ${name} — ${priceKopecks / 100} ₽`).join("\n");
               }
             });
-            console.log(`\n${question}\nЧат (${context.rules.length} статей, ${context.products.length} позиций):\n${preview.join("\n")}`);
+            const tools = trace.tools.map(({ name, args }) => `${name} ${JSON.stringify(args)}`).join("; ");
+            console.log(`\n${question}\nЧат (${trace.modelCalls} вызовов LLM; ${tools}):\n${preview.join("\n")}`);
           }
         } finally {
           await retriever.close();

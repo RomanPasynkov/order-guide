@@ -42,12 +42,20 @@ function isChatBlock(value: unknown): value is ChatBlock {
       && block.products.length > 0 && block.products.every(isProduct));
 }
 
-function historyText(block: ChatBlock): string {
-  switch (block.type) {
-    case "text": return block.text;
-    case "categories": return block.categories.join(", ");
-    case "products": return block.products.map(({ name }) => name).join(", ");
-  }
+function historyMessage(blocks: ChatBlock[]): ChatMessage {
+  const content = blocks.flatMap((block) => {
+    switch (block.type) {
+      case "text": return [block.text];
+      case "categories": return [block.categories.join(", ")];
+      case "products": return [];
+    }
+  }).join("\n\n").slice(0, CHAT_REPLY_CONTEXT_LIMIT);
+  const productIds = blocks.flatMap((block) => block.type === "products" ? block.products.map(({ id }) => id) : []);
+  return {
+    role: "assistant",
+    content: content || "Показаны карточки блюд.",
+    ...(productIds.length ? { productIds } : {}),
+  };
 }
 
 function savedHistory(): Turn[] {
@@ -100,10 +108,7 @@ export function ChatPage({ products, quantities, cartPending, cartError, onAdd }
 
     const messages = turns.slice(-CHAT_HISTORY_TURNS).flatMap<ChatMessage>((turn) => [
       { role: "user", content: turn.question },
-      {
-        role: "assistant",
-        content: turn.blocks.map(historyText).join("\n\n").slice(0, CHAT_REPLY_CONTEXT_LIMIT),
-      },
+      historyMessage(turn.blocks),
     ]);
     messages.push({ role: "user", content: question });
 

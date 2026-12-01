@@ -1,11 +1,44 @@
-export interface ModelMessage {
-  readonly role: "system" | "user" | "assistant";
-  readonly content: string;
+export interface ToolCall {
+  readonly id: string;
+  readonly type: "function";
+  readonly function: { readonly name: string; readonly arguments: string };
+}
+
+export type ModelMessage =
+  | { readonly role: "system" | "user"; readonly content: string }
+  | { readonly role: "assistant"; readonly content: string; readonly tool_calls?: readonly ToolCall[] }
+  | { readonly role: "tool"; readonly tool_call_id: string; readonly content: string };
+
+export interface ToolDefinition {
+  readonly type: "function";
+  readonly function: { readonly name: string; readonly description: string; readonly parameters: object };
+}
+
+export type ToolChoice = "auto" | "required" | { readonly type: "function"; readonly function: { readonly name: string } };
+
+export interface Usage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
 }
 
 export interface ModelResult {
   readonly text: string;
-  readonly usage?: { readonly inputTokens: number; readonly outputTokens: number };
+  readonly usage?: Usage;
+}
+
+export interface Completion {
+  readonly content: string;
+  readonly toolCalls: ToolCall[];
+  readonly usage?: Usage;
+}
+
+export interface LanguageModel {
+  generate(messages: readonly ModelMessage[], signal?: AbortSignal): Promise<ModelResult>;
+  complete(
+    messages: readonly ModelMessage[],
+    options: { tools: readonly ToolDefinition[]; toolChoice: ToolChoice },
+    signal?: AbortSignal,
+  ): Promise<Completion>;
 }
 
 interface ChatCompletionsOptions {
@@ -28,7 +61,7 @@ function isTokenCount(value: unknown): value is number {
 
 export class ModelSelectionError extends Error {}
 
-export class ChatCompletionsClient {
+export class ChatCompletionsClient implements LanguageModel {
   private readonly baseUrl: string;
   private readonly options: ChatCompletionsOptions;
   private readonly request: typeof fetch;
@@ -47,6 +80,22 @@ export class ChatCompletionsClient {
   }
 
   async generate(messages: readonly ModelMessage[], signal?: AbortSignal): Promise<ModelResult> {
+    const { content, usage } = await this.requestCompletion(messages, {}, signal);
+    if (!content.trim()) throw new Error("LLM вернула пустой или обрезанный ответ.");
+    return usage ? { text: content, usage } : { text: content };
+  }
+
+  async complete(
+    messages: readonly ModelMessage[],
+    options: { tools: readonly ToolDefinition[]; toolChoice: ToolChoice },
+    signal?: AbortSignal,
+  ): Promise<Completion> {
+    const result = await this.requestCompletion(messages, { tools: options.tools, tool_choice: options.toolChoice }, signal);
+    if (!result.content.trim() && !result.toolCalls.length) throw new Error("LLM вернула пустой ответ.");
+    return result;
+  }
+
+  private async requestCompletion(messages: readonly ModelMessage[], extra: object, signal?: AbortSignal): Promise<Completion> {
     const timeout = AbortSignal.timeout(this.options.timeoutMs);
     const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const model = this.model ?? await this.discoverModel(deadline);
@@ -56,20 +105,27 @@ export class ChatCompletionsClient {
       messages,
       stream: false,
       max_tokens: 4096,
+      ...extra,
       ...(enableThinking === undefined ? {} : { chat_template_kwargs: { enable_thinking: enableThinking } }),
     });
     const choice = Array.isArray(response?.choices) ? object(response.choices[0]) : undefined;
-    const text = object(choice?.message)?.content;
-    if (typeof text !== "string" || !text.trim() || choice?.finish_reason === "length") {
-      throw new Error("LLM вернула пустой или обрезанный ответ.");
-    }
+    const message = object(choice?.message);
+    if (!message || choice?.finish_reason === "length") throw new Error("LLM вернула пустой или обрезанный ответ.");
+    const content = typeof message.content === "string" ? message.content : "";
+    const toolCalls = (Array.isArray(message.tool_calls) ? message.tool_calls : []).flatMap((value): ToolCall[] => {
+      const call = object(value);
+      const fn = object(call?.function);
+      return typeof call?.id === "string" && typeof fn?.name === "string" && typeof fn.arguments === "string"
+        ? [{ id: call.id, type: "function", function: { name: fn.name, arguments: fn.arguments } }]
+        : [];
+    });
 
     const usage = object(response?.usage);
     const inputTokens = usage?.prompt_tokens;
     const outputTokens = usage?.completion_tokens;
     return isTokenCount(inputTokens) && isTokenCount(outputTokens)
-      ? { text, usage: { inputTokens, outputTokens } }
-      : { text };
+      ? { content, toolCalls, usage: { inputTokens, outputTokens } }
+      : { content, toolCalls };
   }
 
   private async discoverModel(signal: AbortSignal): Promise<string> {

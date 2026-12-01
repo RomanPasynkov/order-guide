@@ -43,7 +43,7 @@ export function openSqliteVecSearch(databasePath: string) {
       db.enableLoadExtension(false);
     }
     db.exec("PRAGMA busy_timeout = 4000;");
-    return { engine, search: prepareSqlSearch(db), close: () => db.close() };
+    return { engine, ...prepareSqlSearch(db), close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;

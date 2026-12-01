@@ -46,6 +46,7 @@ export const CHAT_PRODUCT_LIMIT = 5;
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  productIds?: string[];
 }
 
 export type ChatBlock =

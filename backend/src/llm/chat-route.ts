@@ -2,21 +2,22 @@ import type { FastifyInstance } from "fastify";
 import {
   CHAT_HISTORY_TURNS,
   CHAT_INPUT_LIMIT,
+  CHAT_PRODUCT_LIMIT,
   CHAT_REPLY_CONTEXT_LIMIT,
 } from "../contracts.ts";
 import type { ChatMessage } from "../contracts.ts";
-import type { SearchContext } from "../knowledge/store.ts";
-import { attachNamedProduct, chatAnswer, recoverProductList } from "./chat-answer.ts";
+import type { LanguageModel } from "./chat-completions.ts";
 import { ModelSelectionError } from "./chat-completions.ts";
-import { chatMessages } from "./chat-context.ts";
 import { createLanguageModel } from "./config.ts";
+import { consult } from "./consultant.ts";
+import type { ConsultantContext } from "./consultant.ts";
 
 export function registerChatRoute(
   app: FastifyInstance,
-  searchKnowledge: (question: string) => Promise<SearchContext>,
-  menuCategories: () => string[],
+  context: ConsultantContext,
+  createModel: () => LanguageModel = createLanguageModel,
 ) {
-  let model: ReturnType<typeof createLanguageModel> | undefined;
+  let model: LanguageModel | undefined;
 
   app.post<{ Body: { messages: ChatMessage[] } }>("/api/chat", {
     schema: {
@@ -34,6 +35,11 @@ export function registerChatRoute(
               properties: {
                 role: { type: "string", enum: ["user", "assistant"] },
                 content: { type: "string", minLength: 1, maxLength: CHAT_REPLY_CONTEXT_LIMIT },
+                productIds: {
+                  type: "array",
+                  maxItems: CHAT_PRODUCT_LIMIT * 2,
+                  items: { type: "string", minLength: 1, maxLength: 100 },
+                },
               },
             },
           },
@@ -41,7 +47,9 @@ export function registerChatRoute(
       },
     },
   }, async (request, reply) => {
-    const messages = request.body.messages.map(({ role, content }) => ({ role, content: content.trim() }));
+    const messages = request.body.messages.map(({ role, content, productIds }) => ({
+      role, content: content.trim(), ...(role === "assistant" && productIds?.length ? { productIds } : {}),
+    }));
     if (messages.length % 2 === 0 || messages.some((message, index) =>
       message.role !== (index % 2 === 0 ? "user" : "assistant")
       || message.content.length === 0
@@ -56,30 +64,9 @@ export function registerChatRoute(
     };
     reply.raw.once("close", cancel);
     try {
-      model ??= createLanguageModel();
-      const question = messages.at(-1)!.content;
-      const context = await searchKnowledge(question).catch((error: unknown) => {
-        request.log.warn({ err: error }, "Knowledge retrieval failed");
-        return undefined;
-      });
-      controller.signal.throwIfAborted();
-      const categories = menuCategories();
-      const result = await model.generate(chatMessages(messages, context, categories), controller.signal);
-      const answer = chatAnswer(result.text, context, categories);
-      const fallback = recoverProductList(answer, context);
-      if (answer && !fallback) return attachNamedProduct(answer, question, context);
-
-      controller.signal.throwIfAborted();
-      const recovered = await model.generate(chatMessages(messages, context, categories, true), controller.signal)
-        .then(({ text }) => chatAnswer(text, context, categories))
-        .catch((error: unknown) => {
-          if (fallback && !controller.signal.aborted) return fallback;
-          throw error;
-        });
-      const recoveredList = recoverProductList(recovered, context);
-      if (recoveredList) return recoveredList;
-      if (fallback && !recovered?.blocks.some((block) => block.type === "products")) return fallback;
-      if (recovered) return attachNamedProduct(recovered, question, context);
+      model ??= createModel();
+      const { reply: answer } = await consult(model, messages, context, controller.signal);
+      if (answer) return answer;
       return reply.code(502).send({
         code: "llm_invalid_reply",
         message: "Модель не смогла вернуть ответ в формате чата. Попробуйте отправить сообщение ещё раз.",

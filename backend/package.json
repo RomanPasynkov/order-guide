@@ -9,6 +9,7 @@
     "embeddings:check": "node src/embeddings/check.ts",
     "knowledge:build": "node src/knowledge/build.ts",
     "knowledge:check": "node src/knowledge/check.ts",
+    "dialogs:check": "node src/llm/dialogs-check.ts",
     "check": "tsc --noEmit",
     "build": "tsc",
     "start": "node dist/server.js"

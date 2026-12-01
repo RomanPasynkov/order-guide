@@ -1,50 +1,50 @@
 import { readFileSync } from "node:fs";
 import { loadEmbedder } from "../embeddings/model.ts";
 import { dataDir, openProjectShop } from "../project-shop.ts";
+import { describeContains, loadGlossary } from "./ingredients.ts";
+import { productFacts } from "./menu-facts.ts";
+import type { Compositions } from "./menu-facts.ts";
 import { openKnowledgeStore } from "./store.ts";
-import type { RuleDocument, SearchDocument } from "./store.ts";
+import type { KnowledgeArticle, SearchDocument } from "./store.ts";
 
-interface Article {
-  id: string;
-  title: string;
-  sections: (Pick<RuleDocument, "id" | "title" | "text"> & { includeMenuCategories?: boolean })[];
+function readData<T>(name: string): T {
+  return JSON.parse(readFileSync(new URL(name, dataDir), "utf8")) as T;
 }
 
 async function build() {
-  const articles = JSON.parse(readFileSync(new URL("knowledge.seed.json", dataDir), "utf8")) as Article[];
-  const facts = JSON.parse(readFileSync(new URL("menu-search-facts.json", dataDir), "utf8")) as Record<string, string>;
+  const articles = readData<KnowledgeArticle[]>("knowledge.seed.json");
+  const searchFacts = readData<Record<string, string>>("menu-search-facts.json");
+  const compositions = readData<Compositions>("menu-compositions.json");
+  const glossary = loadGlossary(dataDir);
   const shop = openProjectShop();
   try {
     if (shop.databasePath === ":memory:") throw new Error("Для сборки индекса укажите постоянный SQLite-файл.");
     const store = openKnowledgeStore(shop.db);
-    const categories = shop.menuCategories();
-    const rules = articles.flatMap<SearchDocument>((article) => {
-      const sections = article.sections.map(({ id, title, text, includeMenuCategories }) => ({
-        id, title,
-        text: includeMenuCategories && categories.length
-          ? `${text}\n\nКатегории меню: ${categories.join(", ")}.`
-          : text,
-      }));
-      return [
-        ...sections.map((section): SearchDocument => ({
-          ...section, sourceType: "rule", sourceId: article.id, variant: "fragment",
-        })),
-        {
-          id: article.id, sourceType: "rule", sourceId: article.id, variant: "article", title: article.title,
-          text: sections.map((section) => `${section.title}\n${section.text}`).join("\n\n"),
-        },
-      ];
-    });
-    const products = shop.menu().flatMap<SearchDocument>((product) => {
+    const rules = articles.flatMap((article) => article.sections.map((section): SearchDocument => ({
+      ...section, sourceType: "rule", sourceId: article.id, variant: "fragment",
+    })));
+    const ingredients = [...glossary.groups, ...glossary.ingredients].map((entry): SearchDocument => ({
+      id: `ingredient:${entry.id}`, sourceType: "ingredient", sourceId: entry.id, variant: "entry",
+      title: entry.title, text: entry.text,
+    }));
+    const menu = shop.menu();
+    const facts = productFacts(menu, compositions, glossary.groups);
+    const products = menu.flatMap<SearchDocument>((product) => {
+      const fact = facts.get(product.id)!;
       const name = `${product.name}. Категория: ${product.category}.`;
-      const composition = product.description ? `Состав или описание: ${product.description}.` : "Состав не указан.";
-      const semantic = facts[product.id]?.trim();
-      if (!semantic) throw new Error(`Добавьте проверенные признаки для блюда «${product.name}».`);
+      const described = product.description ? `Состав или описание: ${product.description}.` : "Состав не указан.";
+      const detailed = fact.details && fact.details !== product.description ? ` Подробный состав: ${fact.details}.` : "";
+      const composition = `${described}${detailed}`;
+      const semanticFact = searchFacts[product.id]?.trim();
+      if (!semanticFact) throw new Error(`Добавьте проверенные признаки для блюда «${product.name}».`);
+      const { contains, possibly } = describeContains(fact.contains);
+      const features = [contains && `Содержит: ${contains}.`, possibly && `Возможно содержит: ${possibly}.`].filter(Boolean).join(" ");
+      const semantic = features ? `${semanticFact}. ${features}` : semanticFact;
       const texts = [
         ["name", name],
         ["composition", `${product.name}. ${composition}`],
         ["semantic", semantic],
-        ["full", `${name} ${composition} Признаки: ${semantic}.`],
+        ["full", `${name} ${composition} Признаки: ${semantic}`],
       ] as const;
       return texts.map(([variant, text]) => ({
         id: `product:${product.id}:${variant}`, sourceType: "product", sourceId: product.id,
@@ -52,18 +52,23 @@ async function build() {
       }));
     });
 
-    const entries = [...rules, ...products];
-    const input = entries.map(({ sourceType, title, text }) => sourceType === "rule" ? `${title}\n${text}` : text);
-    console.log(`Построение ${input.length} эмбеддингов из локального кэша модели…`);
+    const groups = [rules, ingredients, products];
+    const entries = groups.flat();
+    console.log(`Построение ${entries.length} эмбеддингов из локального кэша модели…`);
     const embedder = await loadEmbedder();
     try {
       const vectors: Float32Array[] = [];
-      for (let offset = 0; offset < input.length; offset += 8) {
-        vectors.push(...await embedder.encode("passage", input.slice(offset, offset + 8)));
+      for (const group of groups) {
+        const input = group.map(({ sourceType, title, text }) => sourceType === "product" ? text : `${title}\n${text}`);
+        for (let offset = 0; offset < input.length; offset += 8) {
+          vectors.push(...await embedder.encode("passage", input.slice(offset, offset + 8)));
+        }
       }
-      store.replace(entries, vectors);
+      store.replace(entries, vectors, facts);
       const counts = store.counts();
-      console.log(`SQLite: ${counts.fragments} фрагментов, ${counts.articles} статей, ${counts.products} текстов меню.`);
+      const incomplete = [...facts.values()].filter(({ complete }) => !complete).length;
+      console.log(`SQLite: ${counts.fragments} правил, ${counts.ingredients} записей справочника, ${counts.products} текстов меню.`);
+      console.log(`Признаки блюд: ${facts.size} позиций, без полного состава ${incomplete}.`);
     } finally {
       await embedder.dispose();
     }

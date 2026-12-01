@@ -1,6 +1,6 @@
 import { CHAT_PRODUCT_LIMIT } from "../contracts.ts";
 import { loadEmbedder } from "../embeddings/model.ts";
-import type { openKnowledgeStore, SearchContext } from "./store.ts";
+import type { FactProduct, openKnowledgeStore, RankedProduct, SearchContext } from "./store.ts";
 import { openSqliteVecSearch } from "./sqlite-vec-search.ts";
 
 function readLimit(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -11,27 +11,59 @@ function readLimit(env: NodeJS.ProcessEnv, name: string, fallback: number): numb
   return limit;
 }
 
-export function createRetriever(store: ReturnType<typeof openKnowledgeStore>, databasePath: string, env: NodeJS.ProcessEnv) {
+export interface Retriever {
+  menu(query: string): Promise<RankedProduct[]>;
+  rules(query: string): Promise<SearchContext["rules"]>;
+  ingredients(query: string): Promise<{ title: string; text: string }[]>;
+  products(ids: string[]): FactProduct[];
+}
+
+export function createRetriever(
+  store: ReturnType<typeof openKnowledgeStore>,
+  databasePath: string,
+  env: NodeJS.ProcessEnv,
+) {
   let encoder: ReturnType<typeof loadEmbedder> | undefined;
   const limits = {
-    rules: readLimit(env, "ORDER_GUIDE_RULES_LIMIT", 1),
-    products: readLimit(env, "ORDER_GUIDE_PRODUCTS_LIMIT", CHAT_PRODUCT_LIMIT),
+    rules: readLimit(env, "ORDER_GUIDE_RULES_LIMIT", 3),
+    products: Math.min(readLimit(env, "ORDER_GUIDE_PRODUCTS_LIMIT", CHAT_PRODUCT_LIMIT), CHAT_PRODUCT_LIMIT),
+    ingredients: 2,
   };
   const databaseSearch = databasePath === ":memory:" ? undefined : openSqliteVecSearch(databasePath);
 
+  async function encode(query: string) {
+    const { fragments, products, ingredients } = store.counts();
+    if (!databaseSearch || !(fragments || products || ingredients)) return undefined;
+    encoder ??= loadEmbedder().catch((error: unknown) => {
+      encoder = undefined;
+      throw error;
+    });
+    const [vector] = await (await encoder).encode("query", [query]);
+    return { vector, search: databaseSearch };
+  }
+
+  const retriever: Retriever = {
+    async menu(query) {
+      const encoded = await encode(query);
+      return encoded ? encoded.search.menu(encoded.vector, limits.products) : [];
+    },
+    async rules(query) {
+      const encoded = await encode(query);
+      return encoded ? encoded.search.rules(encoded.vector, limits.rules) : [];
+    },
+    async ingredients(query) {
+      const encoded = await encode(query);
+      return encoded ? encoded.search.ingredients(encoded.vector, limits.ingredients).map(({ title, text }) => ({ title, text })) : [];
+    },
+    products(ids) {
+      return ids.length && databaseSearch ? databaseSearch.products(ids) : [];
+    },
+  };
+
   return {
+    ...retriever,
     warmup() {
       if (databaseSearch) console.log(`Векторный поиск SQLite: ${databaseSearch.engine}.`);
-    },
-    async search(question: string): Promise<SearchContext> {
-      const { fragments, articles, products } = store.counts();
-      if (!databaseSearch || !(fragments || articles || products)) return { rules: [], products: [] };
-      encoder ??= loadEmbedder().catch((error: unknown) => {
-        encoder = undefined;
-        throw error;
-      });
-      const [vector] = await (await encoder).encode("query", [question]);
-      return databaseSearch.search(vector, "article", limits);
     },
     async close() {
       const embedder = await encoder?.catch(() => undefined);
