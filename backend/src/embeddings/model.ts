@@ -21,29 +21,25 @@ export function openRemoteEmbedder(endpoint: string) {
   }
 
   return {
-    async encode(kind: "query" | "passage", texts: string[]): Promise<Float32Array[]> {
+    async encode(_kind: "query" | "passage", texts: string[]): Promise<Float32Array[]> {
       if (!texts.length) return [];
-      const input = kind === "query"
-        ? texts.map((text) => `Instruct: Retrieve relevant restaurant menu items, ingredients or service rules for the customer request.\nQuery: ${text}`)
-        : texts;
+      // The GX10 embedding service applies the restaurant retrieval instruction.
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input }),
-        signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify({ texts }),
+        signal: AbortSignal.timeout(60_000),
       });
       if (!response.ok) throw new Error(`Сервис эмбеддингов вернул HTTP ${response.status}.`);
-      const body: { data?: { index?: unknown; embedding?: unknown }[] } = await response.json();
-      if (!Array.isArray(body?.data) || body.data.length !== texts.length) {
+      const body: { embeddings?: unknown[] } = await response.json();
+      if (!Array.isArray(body?.embeddings) || body.embeddings.length !== texts.length) {
         throw new Error("Сервис эмбеддингов вернул неверное число векторов.");
       }
-      const entries = new Map(body.data.map((entry) => [entry?.index, entry?.embedding]));
-      return texts.map((_, index) => {
-        const values = entries.get(index);
-        if (!Array.isArray(values) || values.length !== dimensions || !values.every(Number.isFinite)) {
-          throw new Error(`Сервис эмбеддингов должен вернуть ${dimensions} конечных чисел на запрос.`);
+      return body.embeddings.map((values) => {
+        if (!Array.isArray(values) || values.length < dimensions || !values.every(Number.isFinite)) {
+          throw new Error(`Сервис эмбеддингов должен вернуть не менее ${dimensions} конечных чисел на запрос.`);
         }
-        const vector = Float32Array.from(values);
+        const vector = Float32Array.from(values.slice(0, dimensions));
         const length = Math.sqrt(dot(vector, vector));
         if (!Number.isFinite(length) || length === 0) throw new Error("Некорректная норма эмбеддинга.");
         return vector.map((value) => value / length);
