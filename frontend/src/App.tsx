@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
-import type { Cart, Order, Product } from "../../backend/src/contracts";
-import { errorMessage, loadShop, placeOrder, updateQuantity } from "./api";
+import type { Cart, Order, OrderStatus, Product } from "../../backend/src/contracts";
+import { errorMessage, loadShop, placeOrder, updateOrderStatus, updateQuantity } from "./api";
 import { CartPanel } from "./cart/CartPanel";
 import { ChatPage } from "./pages/ChatPage";
 import { MenuPage } from "./pages/MenuPage";
@@ -15,6 +15,7 @@ export function App() {
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<{ orderId: number; message: string } | null>(null);
   const [orderNumber, setOrderNumber] = useState<number | null>(null);
   const [pending, setPending] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
@@ -72,17 +73,15 @@ export function App() {
   const quantities = new Map(cart.items.map((item) => [item.productId, item.quantity]));
   const itemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
 
-  async function modifyCart(action: () => Promise<void>) {
+  async function modifyShop(action: () => Promise<void>, onError: (message: string) => void) {
     if (lock.current) return;
     lock.current = true;
     setPending(true);
-    setActionError(null);
-    setOrderNumber(null);
     try {
       await action();
     } catch (error) {
-      setActionError(errorMessage(error));
-      // A response can be lost after the server commits the cart or order change.
+      onError(errorMessage(error));
+      // A response can be lost after the server commits a change.
       try {
         const fresh = await loadShop();
         setCart(fresh.cart);
@@ -96,8 +95,16 @@ export function App() {
     }
   }
 
+  function modifyCart(action: () => Promise<void>) {
+    void modifyShop(async () => {
+      setActionError(null);
+      setOrderNumber(null);
+      await action();
+    }, setActionError);
+  }
+
   function changeQuantity(id: string, quantity: number) {
-    void modifyCart(async () => setCart(await updateQuantity(id, quantity)));
+    modifyCart(async () => setCart(await updateQuantity(id, quantity)));
   }
 
   function addProduct(id: string) {
@@ -106,12 +113,20 @@ export function App() {
   }
 
   function checkout() {
-    void modifyCart(async () => {
+    modifyCart(async () => {
       const result = await placeOrder();
       setCart(result.cart);
       setOrders((previous) => [result.order, ...previous]);
       setOrderNumber(result.order.id);
     });
+  }
+
+  function changeOrderStatus(orderId: number, status: OrderStatus) {
+    void modifyShop(async () => {
+      setStatusError(null);
+      const updated = await updateOrderStatus(orderId, status);
+      setOrders((previous) => previous.map((order) => order.id === updated.id ? updated : order));
+    }, (message) => setStatusError({ orderId, message }));
   }
 
   const loadingState = loadError ? (
@@ -144,7 +159,7 @@ export function App() {
                   onClick={() => setCartOpen((open) => !open)}
                 >
                   <span className="bag-icon" aria-hidden="true"></span>
-                  Корзина <span className="count">{itemCount}</span>
+                  Корзина <span className="count" aria-live="polite">{itemCount}</span>
                 </button>
                 <CartPanel
                   open={cartOpen} cart={cart} products={products} itemCount={itemCount}
@@ -160,8 +175,15 @@ export function App() {
           <Route path="/" element={loadingState ?? (
             <MenuPage menu={menu} pending={pending} quantities={quantities} error={cartOpen ? null : actionError} onAdd={addProduct} />
           )} />
-          <Route path="/orders" element={loadingState ?? <OrdersPage orders={orders} />} />
-          <Route path="/chat" element={<ChatPage />} />
+          <Route path="/orders" element={loadingState ?? (
+            <OrdersPage orders={orders} pending={pending} statusError={statusError} onStatusChange={changeOrderStatus} />
+          )} />
+          <Route path="/chat" element={
+            <ChatPage
+              products={products} quantities={quantities} cartPending={!ready || pending}
+              cartError={cartOpen ? null : actionError} onAdd={addProduct}
+            />
+          } />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

@@ -14,6 +14,36 @@ function Photo({ product, lazy = false }: { product: Product; lazy?: boolean }) 
   ) : null;
 }
 
+interface ProductCardProps {
+  product: Product;
+  disabled: boolean;
+  onAdd: (productId: string) => void;
+  compact?: boolean;
+  lazy?: boolean;
+}
+
+export function ProductCard({ product, disabled, onAdd, compact = false, lazy = false }: ProductCardProps) {
+  return (
+    <article className={compact ? "product product-compact" : "product"}>
+      {(!compact || product.imageUrl) && <div className="product-photo"><Photo product={product} lazy={lazy} /></div>}
+      <div className="product-copy">
+        <h3>{product.name}</h3>
+        {product.description && <p>{product.description}</p>}
+      </div>
+      <div className="product-actions">
+        <strong>{formatPrice(product.priceKopecks)}</strong>
+        <button
+          className="add-product"
+          type="button"
+          aria-label={`Добавить ${product.name} в корзину`}
+          disabled={disabled}
+          onClick={() => onAdd(product.id)}
+        >{compact ? "В корзину" : "+"}</button>
+      </div>
+    </article>
+  );
+}
+
 export function FeaturedDish({ featured, pending, quantities, onAdd }: MenuProps) {
   if (!featured) return null;
   const isPhiladelphia = featured.name === "Филадельфия лайт";
@@ -62,23 +92,10 @@ export function Catalog({ products, categories, category, onCategoryChange, pend
       {products.length > 0 ? (
         <div className="product-grid">
           {products.map((product, index) => (
-            <article className="product" key={product.id}>
-              <div className="product-photo"><Photo product={product} lazy={index > 2} /></div>
-              <div className="product-copy">
-                <h3>{product.name}</h3>
-                {product.description && <p>{product.description}</p>}
-              </div>
-              <div className="product-actions">
-                <strong>{formatPrice(product.priceKopecks)}</strong>
-                <button
-                  className="add-product"
-                  type="button"
-                  aria-label={`Добавить ${product.name}`}
-                  disabled={pending || quantities.get(product.id) === 99}
-                  onClick={() => onAdd(product.id)}
-                >+</button>
-              </div>
-            </article>
+            <ProductCard
+              key={product.id} product={product} lazy={index > 2}
+              disabled={pending || quantities.get(product.id) === 99} onAdd={onAdd}
+            />
           ))}
         </div>
       ) : <p className="empty-text">В меню пока нет блюд.</p>}

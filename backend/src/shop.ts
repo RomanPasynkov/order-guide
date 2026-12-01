@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
-import type { Cart, Checkout, Order, OrderLine, Product } from "./contracts.ts";
+import type { Cart, Checkout, Order, OrderLine, OrderStatus, Product } from "./contracts.ts";
+
+type OrderHeader = Pick<Order, "id" | "status" | "createdAt">;
 
 export class ShopError extends Error {
   readonly statusCode: number;
@@ -80,7 +82,14 @@ export function openShop(filename: string, catalog: Product[]) {
     SELECT id, name, description, category, price_kopecks AS priceKopecks, image_url AS imageUrl
     FROM products WHERE id = ?
   `);
+  const readMenuCategories = db.prepare(`
+    SELECT category FROM products GROUP BY category ORDER BY min(display_order), category
+  `);
   const writeOrder = db.prepare("INSERT INTO orders(status, created_at, seed_key) VALUES (?, ?, ?)");
+  const writeOrderStatus = db.prepare(`
+    UPDATE orders SET status = ? WHERE id = ?
+    RETURNING id, status, created_at AS createdAt
+  `);
   const writeOrderItem = db.prepare(`
     INSERT INTO order_items(order_id, product_id, name, quantity, unit_price_kopecks) VALUES (?, ?, ?, ?, ?)
   `);
@@ -137,6 +146,10 @@ export function openShop(filename: string, catalog: Product[]) {
     `).all() as unknown as Product[];
   }
 
+  function menuCategories(): string[] {
+    return readMenuCategories.all().map((row) => String(row.category));
+  }
+
   function cart(): Cart {
     const items = db.prepare(`
       SELECT p.id AS productId, p.name, c.quantity, p.price_kopecks AS unitPriceKopecks,
@@ -168,15 +181,27 @@ export function openShop(filename: string, catalog: Product[]) {
     });
   }
 
+  function describeOrder(row: OrderHeader): Order {
+    return { ...row, ...totals(readOrderItems.all(row.id) as unknown as OrderLine[]) };
+  }
+
   function orders(): Order[] {
     const rows = db.prepare(`
       SELECT id, status, created_at AS createdAt FROM orders ORDER BY created_at DESC, id DESC
-    `).all() as unknown as Pick<Order, "id" | "status" | "createdAt">[];
+    `).all() as unknown as OrderHeader[];
 
-    return rows.map((row) => ({
-      ...row,
-      ...totals(readOrderItems.all(row.id) as unknown as OrderLine[]),
-    }));
+    return rows.map(describeOrder);
+  }
+
+  function setOrderStatus(id: number, status: OrderStatus): Order {
+    if (!Number.isSafeInteger(id) || id < 1) {
+      throw new ShopError(400, "invalid_order_id", "Проверьте номер заказа.");
+    }
+    return transaction(() => {
+      const row = writeOrderStatus.get(status, id) as unknown as OrderHeader | undefined;
+      if (!row) throw new ShopError(404, "order_not_found", "Заказ не найден.");
+      return describeOrder(row);
+    });
   }
 
   function checkout(): Checkout {
@@ -196,5 +221,5 @@ export function openShop(filename: string, catalog: Product[]) {
     });
   }
 
-  return { menu, cart, setQuantity, removeItem, orders, checkout, close: () => db.close() };
+  return { db, menu, menuCategories, cart, setQuantity, removeItem, orders, setOrderStatus, checkout, close: () => db.close() };
 }

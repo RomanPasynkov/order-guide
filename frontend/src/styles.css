@@ -322,6 +322,67 @@ section[id], main[id] { scroll-margin-top: 5.4rem; }
 .order ul { list-style: none; margin: 0; padding: 0 .9rem .65rem; color: var(--muted); font-size: .9rem; }
 .order li { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; border-top: 1px solid var(--line); padding-block: .5rem; }
 .order li strong { white-space: nowrap; }
+.order-controls { padding: .7rem .9rem; border-top: 1px solid var(--line); }
+.order-status-editor { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; font-size: .85rem; color: var(--muted); }
+.order-status-picker { position: relative; width: 11.5rem; max-width: 100%; }
+.order-status-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  width: 100%;
+  min-height: 2.4rem;
+  max-width: 100%;
+  padding: .45rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  background: var(--background);
+  color: var(--text);
+  text-align: start;
+}
+.order-status-trigger[aria-disabled="true"] { opacity: .65; cursor: default; }
+.order-status-caret { display: grid; flex: 0 0 .95rem; height: .95rem; place-items: center; color: var(--muted); }
+.order-status-caret::before {
+  content: "";
+  width: .43rem;
+  height: .43rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-.1rem) rotate(45deg);
+}
+.order-status-trigger[aria-expanded="true"] .order-status-caret::before {
+  transform: translateY(.1rem) rotate(225deg);
+}
+.order-status-options {
+  position: absolute;
+  z-index: 1;
+  inset: calc(100% + .28rem) 0 auto;
+  padding: .24rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  background: var(--background);
+  color: var(--text);
+  box-shadow: 0 .4rem 1.15rem #160a0655;
+}
+.order-status-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .6rem;
+  min-height: 2.1rem;
+  padding: .35rem .43rem;
+  border-radius: .42rem;
+  cursor: pointer;
+}
+.order-status-option[data-active="true"] { background: var(--soft); }
+.order-status-check {
+  flex: 0 0 .34rem;
+  height: .6rem;
+  margin-inline: .18rem .28rem;
+  border: solid var(--focus);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-.04rem) rotate(45deg);
+}
 
 .chat-page { max-width: 48rem; margin-inline: auto; }
 .chat-page .section-title { margin-bottom: .85rem; }
@@ -333,6 +394,34 @@ section[id], main[id] { scroll-margin-top: 5.4rem; }
 .chat-message { max-width: min(86%, 36rem); padding: .58rem .75rem; border-radius: .7rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-user { align-self: flex-end; background: var(--soft); }
 .chat-assistant { align-self: flex-start; border: 1px solid var(--line); background: var(--background); }
+.chat-with-products { width: min(100%, 36rem); max-width: 100%; }
+.chat-blocks { display: grid; gap: .7rem; }
+.chat-categories {
+  margin: 0;
+  padding-inline-start: 1.45em;
+  white-space: normal;
+}
+.chat-categories li + li { margin-top: .25rem; }
+.chat-product-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
+  gap: .5rem;
+  white-space: normal;
+}
+.product-compact { border-radius: .65rem; }
+.product-compact .product-photo { aspect-ratio: 1.85; }
+.product-compact .product-copy { padding: .5rem .58rem .15rem; }
+.product-compact h3 { font-size: .9rem; }
+.product-compact p { font-size: .78rem; }
+.product-compact .product-actions { flex-wrap: wrap; gap: .3rem; padding: .35rem .58rem .5rem; }
+.product-compact .add-product {
+  width: auto;
+  min-width: 0;
+  padding-inline: .65rem;
+  border-radius: .42rem;
+  font-size: .77rem;
+  white-space: nowrap;
+}
 .chat-markdown { white-space: normal; }
 .chat-markdown :where(p, ul, ol, blockquote, pre) { margin: 0; }
 .chat-markdown > * + * { margin-top: .65rem; }
@@ -359,12 +448,14 @@ section[id], main[id] { scroll-margin-top: 5.4rem; }
   font: inherit;
   line-height: 1.4;
 }
-.chat-composer textarea:focus {
+.chat-composer textarea:focus, .order-status-trigger:focus, .order-status-trigger[aria-expanded="true"] {
   border-color: light-dark(#905061, #a87582);
   outline: none;
 }
 @media (forced-colors: active) {
-  .chat-composer textarea:focus-visible { outline: 1px solid Highlight; outline-offset: -1px; }
+  .chat-composer textarea:focus-visible, .order-status-trigger:focus-visible { outline: 1px solid Highlight; outline-offset: -1px; }
+  .order-status-option[data-active="true"] { background: Highlight; color: HighlightText; }
+  .order-status-check { border-color: currentColor; }
 }
 .chat-composer textarea::placeholder { color: var(--muted); }
 .chat-error { color: light-dark(#962d3d, #ffafbd); font-size: .9rem; }
@@ -412,6 +503,7 @@ section[id], main[id] { scroll-margin-top: 5.4rem; }
   .order-status { font-size: .78rem; max-width: 6.5rem; }
   .chat-log { padding: .7rem; }
   .chat-message { max-width: 92%; }
+  .chat-with-products { max-width: 100%; }
   .chat-form { padding: .65rem; }
   .chat-composer { gap: .45rem; }
 }

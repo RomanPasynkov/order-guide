@@ -13,6 +13,8 @@
     "dev": "concurrently -k -n api,web \"npm run dev -w @order-guide/backend\" \"npm run dev -w @order-guide/frontend\"",
     "llm:check": "npm run llm:check -w @order-guide/backend",
     "embeddings:check": "npm run embeddings:check -w @order-guide/backend --",
+    "knowledge:build": "npm run knowledge:build -w @order-guide/backend",
+    "knowledge:check": "npm run knowledge:check -w @order-guide/backend --",
     "check": "npm run check --workspaces",
     "build": "npm run build --workspaces",
     "start": "npm run start -w @order-guide/backend"

@@ -20,9 +20,12 @@ export interface Cart {
   totalKopecks: number;
 }
 
+export const ORDER_STATUSES = ["accepted", "courier_assigned"] as const;
+export type OrderStatus = typeof ORDER_STATUSES[number];
+
 export interface Order extends Cart {
   id: number;
-  status: "accepted" | "courier_assigned";
+  status: OrderStatus;
   createdAt: string;
 }
 
@@ -38,12 +41,18 @@ export interface Checkout {
 export const CHAT_INPUT_LIMIT = 4000;
 export const CHAT_REPLY_CONTEXT_LIMIT = 12000;
 export const CHAT_HISTORY_TURNS = 6;
+export const CHAT_PRODUCT_LIMIT = 5;
 
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
 }
 
+export type ChatBlock =
+  | { type: "text"; text: string }
+  | { type: "products"; products: Product[] }
+  | { type: "categories"; categories: string[] };
+
 export interface ChatReply {
-  answer: string;
+  blocks: ChatBlock[];
 }

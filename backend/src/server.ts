@@ -1,26 +1,32 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import staticFiles from "@fastify/static";
 import Fastify from "fastify";
-import type { Product } from "./contracts.ts";
+import { ORDER_STATUSES } from "./contracts.ts";
+import type { OrderStatus } from "./contracts.ts";
+import { createRetriever } from "./knowledge/retrieve.ts";
+import { openKnowledgeStore } from "./knowledge/store.ts";
 import { registerChatRoute } from "./llm/chat-route.ts";
 import { defaultApiPort, localHost, readPort, readProjectEnvironment } from "./local-environment.ts";
-import { openShop, ShopError } from "./shop.ts";
+import { dataDir, openProjectShop } from "./project-shop.ts";
+import { ShopError } from "./shop.ts";
 
-const data = new URL("../../data/", import.meta.url);
 const env = readProjectEnvironment();
-const dbFile = env.ORDER_GUIDE_DB ?? fileURLToPath(new URL("order-guide.sqlite", data));
 const port = readPort(env, "ORDER_GUIDE_API_PORT", defaultApiPort);
-if (dbFile !== ":memory:") mkdirSync(dirname(dbFile), { recursive: true });
-
-const menu = JSON.parse(readFileSync(new URL("menu.seed.json", data), "utf-8")) as Product[];
-const shop = openShop(dbFile, menu);
+const shop = openProjectShop(env);
+const retriever = createRetriever(openKnowledgeStore(shop.db), shop.databasePath, env);
+retriever.warmup();
 const app = Fastify({
   ajv: { customOptions: { coerceTypes: false } },
 });
 
-app.addHook("onClose", async () => shop.close());
+app.addHook("onClose", async () => {
+  try {
+    await retriever.close();
+  } finally {
+    shop.close();
+  }
+});
 app.setErrorHandler((error, request, reply) => {
   if (error instanceof ShopError) {
     return reply.code(error.statusCode).send({ code: error.code, message: error.message });
@@ -54,10 +60,28 @@ app.delete<{ Params: { productId: string } }>(
 );
 app.get("/api/orders", () => ({ items: shop.orders() }));
 app.post("/api/orders", (_request, reply) => reply.code(201).send(shop.checkout()));
-registerChatRoute(app);
+app.patch<{ Params: { orderId: string }; Body: { status: OrderStatus } }>(
+  "/api/orders/:orderId/status",
+  {
+    schema: {
+      params: {
+        type: "object",
+        required: ["orderId"],
+        properties: { orderId: { type: "string", pattern: "^[1-9][0-9]*$" } },
+      },
+      body: {
+        type: "object",
+        required: ["status"],
+        properties: { status: { type: "string", enum: ORDER_STATUSES } },
+      },
+    },
+  },
+  (request) => shop.setOrderStatus(Number(request.params.orderId), request.body.status),
+);
+registerChatRoute(app, retriever.search, shop.menuCategories);
 
 await app.register(staticFiles, {
-  root: fileURLToPath(new URL("menu-images/", data)),
+  root: fileURLToPath(new URL("menu-images/", dataDir)),
   prefix: "/media/",
   decorateReply: false,
 });

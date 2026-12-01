@@ -1,4 +1,4 @@
-import type { Cart, ChatMessage, ChatReply, Checkout, Collection, Order, Product } from "../../backend/src/contracts";
+import type { Cart, ChatMessage, ChatReply, Checkout, Collection, Order, OrderStatus, Product } from "../../backend/src/contracts";
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, options);
@@ -31,6 +31,14 @@ export function updateQuantity(productId: string, quantity: number) {
 
 export function placeOrder() {
   return request<Checkout>("/api/orders", { method: "POST" });
+}
+
+export function updateOrderStatus(orderId: number, status: OrderStatus) {
+  return request<Order>(`/api/orders/${orderId}/status`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
 }
 
 export function sendChat(messages: ChatMessage[], signal: AbortSignal) {

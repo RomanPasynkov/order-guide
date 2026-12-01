@@ -5,30 +5,70 @@ import {
   CHAT_INPUT_LIMIT,
   CHAT_REPLY_CONTEXT_LIMIT,
 } from "../../../backend/src/contracts";
-import type { ChatMessage } from "../../../backend/src/contracts";
+import type { ChatBlock, ChatMessage, Product } from "../../../backend/src/contracts";
 import { errorMessage, sendChat } from "../api";
+import { ProductCard } from "../menu/Menu";
 
 interface Turn {
   question: string;
-  answer: string;
+  blocks: ChatBlock[];
+}
+
+interface ChatPageProps {
+  products: Map<string, Product>;
+  quantities: Map<string, number>;
+  cartPending: boolean;
+  cartError: string | null;
+  onAdd: (productId: string) => void;
 }
 
 const historyKey = "order-guide:chat-history";
 const visibleTurns = 24;
 
+function isProduct(value: unknown): value is Product {
+  const product = value as Partial<Product> | null;
+  return !!product && typeof product.id === "string" && typeof product.name === "string"
+    && typeof product.description === "string" && typeof product.category === "string"
+    && typeof product.priceKopecks === "number"
+    && (product.imageUrl === null || typeof product.imageUrl === "string");
+}
+
+function isChatBlock(value: unknown): value is ChatBlock {
+  const block = value as Partial<ChatBlock> | null;
+  return (block?.type === "text" && typeof block.text === "string" && !!block.text.trim())
+    || (block?.type === "categories" && Array.isArray(block.categories)
+      && block.categories.length > 0 && block.categories.every((category) => typeof category === "string"))
+    || (block?.type === "products" && Array.isArray(block.products)
+      && block.products.length > 0 && block.products.every(isProduct));
+}
+
+function historyText(block: ChatBlock): string {
+  switch (block.type) {
+    case "text": return block.text;
+    case "categories": return block.categories.join(", ");
+    case "products": return block.products.map(({ name }) => name).join(", ");
+  }
+}
+
 function savedHistory(): Turn[] {
   try {
     const value: unknown = JSON.parse(sessionStorage.getItem(historyKey) ?? "[]");
     if (!Array.isArray(value)) return [];
-    return value.filter((turn): turn is Turn => turn && typeof turn.question === "string"
-      && turn.question.trim().length > 0 && turn.question.length <= CHAT_INPUT_LIMIT
-      && typeof turn.answer === "string" && turn.answer.trim().length > 0).slice(-visibleTurns);
+    return value.slice(-visibleTurns).flatMap((turn): Turn[] => {
+      if (!turn || typeof turn.question !== "string"
+          || !turn.question.trim() || turn.question.length > CHAT_INPUT_LIMIT) return [];
+      const blocks = Array.isArray(turn.blocks) ? (turn.blocks as unknown[]).filter(isChatBlock)
+        : typeof turn.answer === "string" && turn.answer.trim()
+          ? [{ type: "text" as const, text: turn.answer }]
+          : [];
+      return blocks.length ? [{ question: turn.question, blocks }] : [];
+    });
   } catch {
     return [];
   }
 }
 
-export function ChatPage() {
+export function ChatPage({ products, quantities, cartPending, cartError, onAdd }: ChatPageProps) {
   const [turns, setTurns] = useState(savedHistory);
   const [draft, setDraft] = useState("");
   const [pendingQuestion, setPendingQuestion] = useState("");
@@ -60,14 +100,17 @@ export function ChatPage() {
 
     const messages = turns.slice(-CHAT_HISTORY_TURNS).flatMap<ChatMessage>((turn) => [
       { role: "user", content: turn.question },
-      { role: "assistant", content: turn.answer.slice(0, CHAT_REPLY_CONTEXT_LIMIT) },
+      {
+        role: "assistant",
+        content: turn.blocks.map(historyText).join("\n\n").slice(0, CHAT_REPLY_CONTEXT_LIMIT),
+      },
     ]);
     messages.push({ role: "user", content: question });
 
     try {
-      const { answer } = await sendChat(messages, controller.signal);
+      const { blocks } = await sendChat(messages, controller.signal);
       if (!controller.signal.aborted) {
-        setTurns((history) => [...history, { question, answer }].slice(-visibleTurns));
+        setTurns((history) => [...history, { question, blocks }].slice(-visibleTurns));
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
@@ -93,10 +136,28 @@ export function ChatPage() {
           {turns.map((turn, index) => (
             <div className="chat-turn" key={index}>
               <p className="chat-message chat-user"><span className="sr-only">Вы: </span>{turn.question}</p>
-              <div className="chat-message chat-assistant">
+              <div className={turn.blocks.some(({ type }) => type === "products")
+                ? "chat-message chat-assistant chat-with-products" : "chat-message chat-assistant"}>
                 <span className="sr-only">Консультант: </span>
-                <div className="chat-markdown">
-                  <Markdown skipHtml disallowedElements={["img"]}>{turn.answer}</Markdown>
+                <div className="chat-blocks">
+                  {turn.blocks.map((block, blockIndex) => block.type === "text" ? (
+                    <div className="chat-markdown" key={blockIndex}>
+                      <Markdown skipHtml disallowedElements={["img"]}>{block.text}</Markdown>
+                    </div>
+                  ) : block.type === "categories" ? (
+                    <ul className="chat-categories" aria-label="Категории меню" key={blockIndex}>
+                      {block.categories.map((category) => <li key={category}>{category}</li>)}
+                    </ul>
+                  ) : (
+                    <div className="chat-product-grid" key={blockIndex}>
+                      {block.products.map((product) => (
+                        <ProductCard
+                          key={product.id} product={product} compact lazy onAdd={onAdd}
+                          disabled={cartPending || !products.has(product.id) || quantities.get(product.id) === 99}
+                        />
+                      ))}
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
@@ -111,6 +172,7 @@ export function ChatPage() {
         </div>
         <form className="chat-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
           {error && <p className="chat-error" role="alert">{error}</p>}
+          {cartError && <p className="chat-error" role="alert">{cartError}</p>}
           <div className="chat-composer">
             <label className="sr-only" htmlFor="chat-input">Сообщение</label>
             <textarea

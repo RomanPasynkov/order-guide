@@ -4,15 +4,18 @@ import {
   CHAT_INPUT_LIMIT,
   CHAT_REPLY_CONTEXT_LIMIT,
 } from "../contracts.ts";
-import type { ChatMessage, ChatReply } from "../contracts.ts";
+import type { ChatMessage } from "../contracts.ts";
+import type { SearchContext } from "../knowledge/store.ts";
+import { attachNamedProduct, chatAnswer, recoverProductList } from "./chat-answer.ts";
 import { ModelSelectionError } from "./chat-completions.ts";
+import { chatMessages } from "./chat-context.ts";
 import { createLanguageModel } from "./config.ts";
 
-const systemPrompt = "Ты консультант учебного сервиса OrderGuide. Отвечай на языке пользователя. "
-  + "Если вопрос требует точных сведений о заказе, меню или правилах сервиса, используй только предоставленные сведения. "
-  + "Если сведений недостаточно, скажи, что именно нужно уточнить.";
-
-export function registerChatRoute(app: FastifyInstance) {
+export function registerChatRoute(
+  app: FastifyInstance,
+  searchKnowledge: (question: string) => Promise<SearchContext>,
+  menuCategories: () => string[],
+) {
   let model: ReturnType<typeof createLanguageModel> | undefined;
 
   app.post<{ Body: { messages: ChatMessage[] } }>("/api/chat", {
@@ -54,8 +57,33 @@ export function registerChatRoute(app: FastifyInstance) {
     reply.raw.once("close", cancel);
     try {
       model ??= createLanguageModel();
-      const result = await model.generate([{ role: "system", content: systemPrompt }, ...messages], controller.signal);
-      return { answer: result.text.trim() } satisfies ChatReply;
+      const question = messages.at(-1)!.content;
+      const context = await searchKnowledge(question).catch((error: unknown) => {
+        request.log.warn({ err: error }, "Knowledge retrieval failed");
+        return undefined;
+      });
+      controller.signal.throwIfAborted();
+      const categories = menuCategories();
+      const result = await model.generate(chatMessages(messages, context, categories), controller.signal);
+      const answer = chatAnswer(result.text, context, categories);
+      const fallback = recoverProductList(answer, context);
+      if (answer && !fallback) return attachNamedProduct(answer, question, context);
+
+      controller.signal.throwIfAborted();
+      const recovered = await model.generate(chatMessages(messages, context, categories, true), controller.signal)
+        .then(({ text }) => chatAnswer(text, context, categories))
+        .catch((error: unknown) => {
+          if (fallback && !controller.signal.aborted) return fallback;
+          throw error;
+        });
+      const recoveredList = recoverProductList(recovered, context);
+      if (recoveredList) return recoveredList;
+      if (fallback && !recovered?.blocks.some((block) => block.type === "products")) return fallback;
+      if (recovered) return attachNamedProduct(recovered, question, context);
+      return reply.code(502).send({
+        code: "llm_invalid_reply",
+        message: "Модель не смогла вернуть ответ в формате чата. Попробуйте отправить сообщение ещё раз.",
+      });
     } catch (error) {
       if (controller.signal.aborted) return reply;
       if (error instanceof Error && error.name === "TimeoutError") {
