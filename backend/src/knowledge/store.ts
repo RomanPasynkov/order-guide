@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Product } from "../contracts.ts";
 import { dimensions } from "../embeddings/model.ts";
+import { normalize } from "./ingredients.ts";
 import type { ProductFacts } from "./ingredients.ts";
 
 export type Variant = "article" | "fragment";
@@ -8,6 +9,19 @@ export type ProductField = "name" | "composition" | "semantic" | "full";
 export interface SearchLimits {
   rules: number;
   products: number;
+}
+
+export interface MenuFilters {
+  exactQuery?: string;
+  categories?: string[];
+  maxPriceKopecks?: number;
+  belowPriceKopecks?: number;
+  sortByPrice?: boolean;
+  excludeProductIds?: string[];
+  includeGroups?: string[];
+  excludeGroups?: string[];
+  includeIngredients?: string[];
+  excludeIngredients?: string[];
 }
 
 export interface RuleDocument {
@@ -157,7 +171,40 @@ function initializeSearchTables(db: DatabaseSync) {
   });
 }
 
+const menuConditions = `
+  (NOT EXISTS (SELECT 1 FROM json_each(o.filters, '$.categories'))
+   OR p.category IN (SELECT value FROM json_each(o.filters, '$.categories')))
+  AND (json_extract(o.filters, '$.maxPriceKopecks') IS NULL
+       OR p.price_kopecks <= json_extract(o.filters, '$.maxPriceKopecks'))
+  AND (json_extract(o.filters, '$.belowPriceKopecks') IS NULL
+       OR p.price_kopecks < json_extract(o.filters, '$.belowPriceKopecks'))
+  AND p.id NOT IN (SELECT value FROM json_each(o.filters, '$.excludeProductIds'))
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(o.filters, '$.includeGroups') g
+    WHERE NOT EXISTS (SELECT 1 FROM json_each(f.contains) c
+                      WHERE json_extract(c.value, '$.group') = g.value AND json_extract(c.value, '$.likely') = 0)
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(o.filters, '$.excludeGroups') g
+    WHERE coalesce(f.details, '') = '' OR EXISTS (SELECT 1 FROM json_each(f.contains) c
+                                                 WHERE json_extract(c.value, '$.group') = g.value)
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(o.filters, '$.includeIngredients') t
+    WHERE coalesce(f.details, '') = '' OR instr(order_guide_normalize(p.name || ' ' || f.details), t.value) = 0
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(o.filters, '$.excludeIngredients') t
+    WHERE coalesce(f.details, '') = '' OR instr(order_guide_normalize(p.name || ' ' || f.details), t.value) > 0
+  )
+`;
+
+function registerSqlNormalization(db: DatabaseSync) {
+  db.function("order_guide_normalize", { deterministic: true }, (value) => normalize(String(value ?? "")));
+}
+
 export function prepareSqlSearch(db: DatabaseSync) {
+  registerSqlNormalization(db);
   const findRules = db.prepare(`
     SELECT id, article_id AS articleId, 'fragment' AS variant, title, text, 1 - vec_distance_cosine(embedding, ?) AS score
     FROM rule_search_entries
@@ -169,9 +216,20 @@ export function prepareSqlSearch(db: DatabaseSync) {
     ORDER BY score DESC, id LIMIT ?
   `);
   const rankedProducts = `
-    WITH scores AS MATERIALIZED (
-      SELECT product_id, field, 1 - vec_distance_cosine(embedding, ?) AS score
-      FROM product_search_entries
+    WITH options AS (SELECT json(?) AS filters, ? AS query_embedding),
+    exact AS MATERIALIZED (
+      SELECT p.id FROM products p CROSS JOIN options o
+      WHERE order_guide_normalize(p.name) = json_extract(o.filters, '$.exactQuery')
+    ),
+    scores AS MATERIALIZED (
+      SELECT p.id AS product_id, coalesce(e.field, 'name') AS field,
+             CASE WHEN o.query_embedding IS NULL THEN 0 ELSE 1 - vec_distance_cosine(e.embedding, o.query_embedding) END AS score
+      FROM products p CROSS JOIN options o
+      LEFT JOIN product_search_entries e ON e.product_id = p.id AND o.query_embedding IS NOT NULL
+      LEFT JOIN product_facts f ON f.product_id = p.id
+      WHERE ${menuConditions}
+        AND (o.query_embedding IS NULL OR e.product_id IS NOT NULL)
+        AND (NOT EXISTS (SELECT 1 FROM exact) OR p.id IN (SELECT id FROM exact))
     ),
     ranked AS (
       SELECT *, row_number() OVER (PARTITION BY product_id ORDER BY score DESC, field) AS rank
@@ -180,17 +238,14 @@ export function prepareSqlSearch(db: DatabaseSync) {
     SELECT p.id, p.name, p.category, p.description, p.price_kopecks AS priceKopecks,
            p.image_url AS imageUrl, r.field, r.score, f.details, f.contains, f.complete, f.sources
     FROM ranked r JOIN products p ON p.id = r.product_id
-    LEFT JOIN product_facts f ON f.product_id = p.id
+    LEFT JOIN product_facts f ON f.product_id = p.id CROSS JOIN options o
     WHERE r.rank = 1
-    ORDER BY r.score DESC, p.id
+    ORDER BY CASE WHEN json_extract(o.filters, '$.sortByPrice') THEN p.price_kopecks ELSE 0 END,
+      CASE WHEN json_array_length(o.filters, '$.categories') > 1
+      THEN row_number() OVER (PARTITION BY p.category ORDER BY r.score DESC, p.id) ELSE 0 END,
+      r.score DESC, p.id
   `;
   const findProducts = db.prepare(`${rankedProducts} LIMIT ?`);
-  const readProducts = db.prepare(`
-    SELECT p.id, p.name, p.category, p.description, p.price_kopecks AS priceKopecks, p.image_url AS imageUrl,
-           f.details, f.contains, f.complete, f.sources
-    FROM products p LEFT JOIN product_facts f ON f.product_id = p.id
-    WHERE p.id IN (SELECT value FROM json_each(?))
-  `);
 
   function read<T>(work: () => T): T {
     db.exec("BEGIN");
@@ -211,7 +266,7 @@ export function prepareSqlSearch(db: DatabaseSync) {
       const parameter = vectorBlob(vector);
       return read(() => ({
         rules: findRules.all(parameter, limits.rules) as unknown as SearchContext["rules"],
-        products: ranked(findProducts.all(parameter, limits.products)).map(({ facts: _facts, ...product }) => product),
+        products: ranked(findProducts.all("{}", parameter, limits.products)).map(({ facts: _facts, ...product }) => product),
       }));
     },
     rules(vector: Float32Array, limit: number): SearchContext["rules"] {
@@ -220,19 +275,31 @@ export function prepareSqlSearch(db: DatabaseSync) {
     ingredients(vector: Float32Array, limit: number) {
       return findIngredients.all(vectorBlob(vector), limit) as unknown as { id: string; title: string; text: string; score: number }[];
     },
-    menu(vector: Float32Array, limit: number): RankedProduct[] {
-      return ranked(findProducts.all(vectorBlob(vector), limit));
-    },
-    products(ids: string[]): FactProduct[] {
-      const rows = (readProducts.all(JSON.stringify(ids)) as unknown as (FactProduct & FactColumns)[]).map((row) => withFacts(row));
-      const byId = new Map(rows.map((row) => [row.id, row]));
-      return ids.flatMap((id) => byId.get(id) ?? []);
+    menu(vector: Float32Array | null, limit: number, filters: MenuFilters = {}): RankedProduct[] {
+      return ranked(findProducts.all(JSON.stringify(filters), vector ? vectorBlob(vector) : null, limit));
     },
   };
 }
 
 export function openKnowledgeStore(db: DatabaseSync) {
   initializeSearchTables(db);
+  registerSqlNormalization(db);
+  const listProducts = db.prepare(`
+    WITH options AS (SELECT json(?) AS filters)
+    SELECT p.id, p.name, p.category, p.description, p.price_kopecks AS priceKopecks,
+           p.image_url AS imageUrl, f.details, f.contains, f.complete, f.sources,
+           count(*) OVER () AS totalMatches
+    FROM products p CROSS JOIN options o LEFT JOIN product_facts f ON f.product_id = p.id
+    WHERE ${menuConditions}
+    ORDER BY CASE WHEN json_extract(o.filters, '$.sortByPrice') THEN p.price_kopecks ELSE 0 END, p.id
+    LIMIT ?
+  `);
+  const readProducts = db.prepare(`
+    SELECT p.id, p.name, p.category, p.description, p.price_kopecks AS priceKopecks, p.image_url AS imageUrl,
+           f.details, f.contains, f.complete, f.sources
+    FROM products p LEFT JOIN product_facts f ON f.product_id = p.id
+    WHERE p.id IN (SELECT value FROM json_each(?))
+  `);
   const size = db.prepare(`
     SELECT (SELECT count(*) FROM rule_search_entries) AS fragments,
            (SELECT count(*) FROM product_search_entries) AS products,
@@ -240,6 +307,19 @@ export function openKnowledgeStore(db: DatabaseSync) {
   `);
   return {
     counts: () => size.get() as { fragments: number; products: number; ingredients: number },
+    listMenu(filters: MenuFilters, limit: number): { items: FactProduct[]; totalMatches: number } {
+      const rows = listProducts.all(JSON.stringify(filters), Math.max(1, limit)) as unknown as
+        (Product & FactColumns & { totalMatches: number })[];
+      return {
+        items: rows.slice(0, limit).map(({ totalMatches: _total, ...product }) => withFacts(product)),
+        totalMatches: rows[0]?.totalMatches ?? 0,
+      };
+    },
+    products(ids: string[]): FactProduct[] {
+      const rows = (readProducts.all(JSON.stringify(ids)) as unknown as (Product & FactColumns)[]).map((row) => withFacts(row));
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      return ids.flatMap((id) => byId.get(id) ?? []);
+    },
     replace(entries: SearchDocument[], embeddings: Float32Array[], facts: Map<string, ProductFacts>) {
       if (entries.length !== embeddings.length) throw new Error("Количество поисковых записей и векторов различается.");
       const insert = prepareSearchInsert(db);

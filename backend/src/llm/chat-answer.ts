@@ -15,20 +15,26 @@ export function menuCard({ id, name, category, description, priceKopecks, imageU
   return { id, name, category, description, priceKopecks, imageUrl };
 }
 
-export function chatAnswer(text: string, candidates: Iterable<Product>, cardLimit = CHAT_PRODUCT_LIMIT): ChatReply | undefined {
-  const answer = readAnswer(text);
-  if (typeof answer?.text !== "string" || !answer.text.trim()) return undefined;
-  const blocks: ChatBlock[] = [{ type: "text", text: answer.text.trim() }];
-  if (!Array.isArray(answer.productIds)) return { blocks };
-
+export function resolveChatAnswer<T extends Product>(
+  raw: string, candidates: Iterable<T>, cardLimit = CHAT_PRODUCT_LIMIT,
+): { text: string; products: T[] } | undefined {
+  const answer = readAnswer(raw);
+  if (!answer) return undefined;
+  const text = typeof answer.text === "string" ? answer.text.trim() : "";
+  const ids = Array.isArray(answer.productIds) ? answer.productIds : [];
   const cards = new Map([...candidates].map((product) => [product.id, product]));
-  const products: Product[] = [];
-  for (const id of new Set<unknown>(answer.productIds)) {
+  const products: T[] = [];
+  for (const id of new Set<unknown>(ids)) {
     if (products.length >= cardLimit) break;
     if (typeof id !== "string") continue;
     const product = cards.get(id);
-    if (product) products.push(menuCard(product));
+    if (product) products.push(product);
   }
-  if (products.length) blocks.push({ type: "products", products });
+  if (text || products.length) return { text, products };
+}
+
+export function chatReply(text: string, products: Product[]): ChatReply {
+  const blocks: ChatBlock[] = [{ type: "text", text }];
+  if (products.length) blocks.push({ type: "products", products: products.map(menuCard) });
   return { blocks };
 }

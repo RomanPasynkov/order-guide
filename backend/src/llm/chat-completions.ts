@@ -32,8 +32,15 @@ export interface Completion {
   readonly usage?: Usage;
 }
 
+export interface GenerationOptions {
+  readonly temperature?: number;
+  readonly maxTokens?: number;
+  readonly enableThinking?: boolean;
+  readonly onTextDelta?: (delta: string) => void;
+}
+
 export interface LanguageModel {
-  generate(messages: readonly ModelMessage[], signal?: AbortSignal): Promise<ModelResult>;
+  generate(messages: readonly ModelMessage[], signal?: AbortSignal, options?: GenerationOptions): Promise<ModelResult>;
   complete(
     messages: readonly ModelMessage[],
     options: { tools: readonly ToolDefinition[]; toolChoice: ToolChoice },
@@ -59,6 +66,48 @@ function isTokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+async function readTextStream(response: Response, onDelta: (delta: string) => void): Promise<Completion> {
+  if (!response.body) throw new Error("LLM не вернула поток ответа.");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  let content = "";
+  let finishReason: unknown;
+  let finished = false;
+  try {
+    while (!finished) {
+      const { done, value } = await reader.read();
+      if (done && !buffer.trim()) break;
+      buffer += done ? "\n" : value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data) continue;
+        if (data === "[DONE]") {
+          finished = true;
+          break;
+        }
+        const payload = object(JSON.parse(data));
+        if (payload?.error) throw new Error("LLM вернула ошибку в потоке ответа.");
+        const choice = Array.isArray(payload?.choices) ? object(payload.choices[0]) : undefined;
+        if (typeof choice?.finish_reason === "string") finishReason = choice.finish_reason;
+        const delta = object(choice?.delta)?.content;
+        if (typeof delta === "string" && delta) {
+          content += delta;
+          onDelta(delta);
+        }
+      }
+      if (done) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  if ((!finished && !finishReason) || finishReason === "length") throw new Error("LLM вернула обрезанный ответ.");
+  return { content, toolCalls: [] };
+}
+
 export class ModelSelectionError extends Error {}
 
 export class ChatCompletionsClient implements LanguageModel {
@@ -79,8 +128,8 @@ export class ChatCompletionsClient implements LanguageModel {
     this.model = options.model;
   }
 
-  async generate(messages: readonly ModelMessage[], signal?: AbortSignal): Promise<ModelResult> {
-    const { content, usage } = await this.requestCompletion(messages, {}, signal);
+  async generate(messages: readonly ModelMessage[], signal?: AbortSignal, options?: GenerationOptions): Promise<ModelResult> {
+    const { content, usage } = await this.requestCompletion(messages, {}, signal, options);
     if (!content.trim()) throw new Error("LLM вернула пустой или обрезанный ответ.");
     return usage ? { text: content, usage } : { text: content };
   }
@@ -95,19 +144,25 @@ export class ChatCompletionsClient implements LanguageModel {
     return result;
   }
 
-  private async requestCompletion(messages: readonly ModelMessage[], extra: object, signal?: AbortSignal): Promise<Completion> {
+  private async requestCompletion(
+    messages: readonly ModelMessage[], extra: object, signal?: AbortSignal, generation?: GenerationOptions,
+  ): Promise<Completion> {
     const timeout = AbortSignal.timeout(this.options.timeoutMs);
     const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const model = this.model ?? await this.discoverModel(deadline);
-    const enableThinking = this.options.enableThinking;
-    const response = await this.json("/chat/completions", deadline, {
+    const enableThinking = generation?.enableThinking ?? this.options.enableThinking;
+    const onTextDelta = generation?.onTextDelta;
+    const raw = await this.fetchResponse("/chat/completions", deadline, {
       model,
       messages,
-      stream: false,
-      max_tokens: 4096,
+      stream: !!onTextDelta,
+      max_tokens: generation?.maxTokens ?? 4096,
+      ...(generation?.temperature === undefined ? {} : { temperature: generation.temperature }),
       ...extra,
       ...(enableThinking === undefined ? {} : { chat_template_kwargs: { enable_thinking: enableThinking } }),
-    });
+    }, onTextDelta ? "text/event-stream" : "application/json");
+    if (onTextDelta && raw.headers.get("content-type")?.includes("text/event-stream")) return readTextStream(raw, onTextDelta);
+    const response = object(await raw.json());
     const choice = Array.isArray(response?.choices) ? object(response.choices[0]) : undefined;
     const message = object(choice?.message);
     if (!message || choice?.finish_reason === "length") throw new Error("LLM вернула пустой или обрезанный ответ.");
@@ -144,7 +199,11 @@ export class ChatCompletionsClient implements LanguageModel {
   }
 
   private async json(path: string, signal: AbortSignal, body?: object) {
-    const headers = new Headers({ accept: "application/json" });
+    return object(await (await this.fetchResponse(path, signal, body)).json());
+  }
+
+  private async fetchResponse(path: string, signal: AbortSignal, body?: object, accept = "application/json") {
+    const headers = new Headers({ accept });
     if (this.options.apiKey) headers.set("authorization", `Bearer ${this.options.apiKey}`);
     if (body) headers.set("content-type", "application/json");
     let response: Response;
@@ -164,6 +223,6 @@ export class ChatCompletionsClient implements LanguageModel {
       await response.body?.cancel();
       throw new Error(`LLM вернула HTTP ${response.status} (${path}).`);
     }
-    return object(await response.json());
+    return response;
   }
 }

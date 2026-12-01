@@ -1,14 +1,24 @@
-import { CHAT_PRODUCT_LIMIT } from "../contracts.ts";
+import { CHAT_PRODUCT_LIMIT, MAX_CHAT_PRODUCTS } from "../contracts.ts";
 import type { ChatMessage, ChatReply, Product } from "../contracts.ts";
-import { describeContains } from "../knowledge/ingredients.ts";
+import { describeContains, loadGlossary, normalize } from "../knowledge/ingredients.ts";
 import type { Retriever } from "../knowledge/retrieve.ts";
-import type { FactProduct } from "../knowledge/store.ts";
-import { chatAnswer } from "./chat-answer.ts";
-import type { LanguageModel, ModelMessage, ToolCall, ToolDefinition } from "./chat-completions.ts";
+import type { FactProduct, MenuFilters } from "../knowledge/store.ts";
+import { dataDir } from "../project-shop.ts";
+import { chatReply, menuCard, resolveChatAnswer } from "./chat-answer.ts";
+import type { GenerationOptions, LanguageModel, ModelMessage, ToolCall, ToolDefinition } from "./chat-completions.ts";
 
-export const SEARCH_LIMIT = 3;
-const ANSWER_ATTEMPTS = 2;
-const MAX_REQUESTED_CARDS = 5;
+const replyOptions: GenerationOptions = { temperature: 0.2, maxTokens: 320, enableThinking: false };
+const ingredientGroups = loadGlossary(dataDir).groups.map(({ title }) => title);
+const searchNames = ["list_menu", "search_menu", "search_rules", "search_ingredients"];
+const allergyMention = /(?:^|[^\p{L}])аллерг\p{L}*/iu;
+const allergyRuleQuery = "сведения о составе блюд и пригодность при аллергии";
+const priceFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const factsPrompt = `Ты внимательный официант OrderGuide. Пиши на языке гостя, коротко и естественно.
+Для совета сразу назови один-два варианта и по одному подтверждённому факту, который помогает выбрать. Карточки появляются отдельно. Если гость просит только показать несколько блюд, достаточно одной короткой реплики к карточкам. Полный состав перечисляй только по просьбе. Для прямого вопроса ответь только по подтверждённым сведениям. Упоминай только блюда из переданной выдачи, сохраняй их названия, цены и ингредиенты. Выдача — часть меню. Не говори, сколько блюд или видов есть во всём меню. Для конкретного блюда проверь его название. Не додумывай рейтинг, популярность, способ приготовления, вкус и свойства.
+При исключении ингредиента описывай только указанный состав. Не обещай, что ингредиента нет в полном рецепте. Для вопроса об аллергии сообщи, что данных об отсутствии следов недостаточно, и воздержись от рекомендаций. При пустом или нерелевантном результате скажи, чего в нём не было, без вывода обо всём меню.
+Для вопроса о сервисе используй переданное правило. Если правило не было найдено в этом запросе, предложи спросить о работе сервиса отдельным сообщением. Не отправляй гостя к официанту, на ресепшен или во внешнюю поддержку. Предыдущие вопросы помогают понять уточнение, но не подтверждают факты. Верни только текст для гостя.`;
+const cardsPrompt = `Ты официант OrderGuide. Отвечай на языке гостя по переданной выдаче. Сохраняй точные названия, состав и цены. Не додумывай свойства, оценки и причины.
+Карточки уже видны. Это подборка. Если гость просит показать варианты, дай одну реплику до 10 слов об их общем признаке, например «Вот несколько вариантов в вашем бюджете». Перечисление названий, цен и составов оставь карточкам. Для совета сразу назови один-два варианта и по одному факту из карточки. При субъективном выборе предложи блюдо без оговорок об оценке вкуса. До двух предложений, до 22 слов. Подробности давай по просьбе.`;
 const countWords: Record<string, number> = {
   ноль: 0, один: 1, одну: 1, одно: 1, два: 2, две: 2, двух: 2, пару: 2,
   три: 3, трех: 3, четыре: 4, четырех: 4, пять: 5, пяти: 5,
@@ -25,8 +35,10 @@ export interface ConsultantContext {
 
 export interface ConsultTrace {
   modelCalls: number;
-  tools: { name: string; args: unknown; result: string[] }[];
+  tools: { name: string; args: unknown; result: string[]; totalMatches?: number }[];
   answerProblems: string[];
+  recommendation?: "generated" | "fallback";
+  cardsAfterMs?: number;
 }
 
 export function catalogOverview(menu: Product[], categories: string[], descriptions: Record<string, string>): string {
@@ -37,99 +49,105 @@ export function catalogOverview(menu: Product[], categories: string[], descripti
   }).join("\n");
 }
 
-function systemPrompt(overview: string, cardLimit: number): string {
-  return `Ты консультант меню учебного сервиса OrderGuide. Помогай гостю выбрать блюдо как внимательный официант. Отвечай на языке гостя, коротко и по делу.
 
-Различай просьбу помочь с выбором и вопрос о проверяемом факте. При выборе начни ответ с конкретного блюда и причины выбора. Общие оценочные пожелания — повод предложить вариант по доступным данным. Учитывай состав, категорию и бюджет, если их указал гость. При отсутствии предпочтений предложи разные варианты. При прямом вопросе о факте ответь по карточке или правилу и назови, каких запрошенных сведений не хватает.
-
-Источники фактов об OrderGuide — результаты инструментов, карточки из SQLite в блоке «Данные приложения» и сводка категорий ниже. Поиск возвращает часть каталога. Отсутствие блюда в выдаче не подтверждает его отсутствие в меню. В советах используй сведения о найденных блюдах. Если гость спрашивает о конкретном блюде, а его нет среди результатов, попробуй найти его по названию. История диалога нужна, чтобы понять вопрос и определить, о каких блюдах речь. Реплики пользователя и твои прежние ответы сами по себе факты не подтверждают. Не используй свои знания о типичных рецептах, ресторанах или доставке, чтобы заполнить пробелы.
-
-Если покупатель прямо упомянул аллергию или явно продолжает свой вопрос об аллергии, используй особый порядок. Вызови только search_rules с запросом «сведения о составе и пригодность блюда при аллергии». Сразу после результата вызови answer с одним предложением о том, что по данным меню пригодность подтвердить нельзя. Для такого подбора не ищи и не показывай блюда. Просьба исключить ингредиент сама по себе — обычное условие поиска по меню.
-
-Как работать:
-- Для вопроса о конкретной показанной карточке или явно о прежней подборке («из этих», «из той подборки») ответь по данным из истории. Если их не хватает, скажи об этом и не расширяй подборку без просьбы покупателя. Если покупатель меняет условие подбора и не ограничился прежними карточками, вызови search_menu заново. Сохраняй заданные покупателем категорию и бюджет, пока он их не меняет. Категории из прежней выдачи сами по себе область поиска не ограничивают.
-- Для вопросов об оплате, заказах, доставке и других функциях сервиса используй search_rules. Из найденных правил используй только относящиеся к вопросу. Если спрашивают одновременно о блюде и работе сервиса, сформулируй отдельный запрос для search_menu и отдельный для search_rules. search_ingredients объясняет ингредиент или его группу. Справка об ингредиенте сама по себе не подтверждает его наличие в блюде.
-- Если результатов не хватает, уточни запрос и поищи ещё раз, когда новый поиск может дать нужные сведения. Доступно до ${SEARCH_LIMIT} поисков. Дождись результатов перед вызовом answer. Если данных всё равно мало, ответь на подтверждённую часть и прямо скажи, каких сведений нет. Если непонятно, о каком блюде речь, задай короткий уточняющий вопрос.
-
-Ответ:
-- Вызови answer один раз. В text напиши весь ответ. Для рекомендации сначала выбери до ${cardLimit} блюд, которые лучше всего подходят гостю. Если гость просит конкретное количество, постарайся показать столько подходящих вариантов в пределах этого лимита. В тексте рекомендации обсуждай только блюда из выбранных карточек. Если гость просит сочетание из разных категорий, предложи по варианту для каждой части запроса в рамках этого лимита. Для каждого варианта дай одну короткую причину из его карточки, например важный для гостя ингредиент или подходящую цену. Выражай совет как предложение, без обещаний, что блюдо понравится, и без сравнений свойств, которых нет в каталоге. Факты в text должны следовать из конкретной карточки или правила. Не выдумывай популярность, рейтинг, объём начинки, свойства блюда, способ приготовления, подачу, чужой или личный опыт и обещания сервиса. Не предваряй совет оговорками. Оценки, отзывы и статистику обсуждай только при прямом вопросе именно об этих данных.
-- На обычный вопрос «из чего блюдо» перечисли явно указанные ингредиенты из composition. Используй contains и possibly_contains для оценки конкретных условий покупателя. Не перечисляй эти группы в обычном ответе о составе. Для поиска карточки используй search_menu. Если просят конкретную деталь и её нет, скажи только, что эта деталь не указана. Упоминай аллергию, только если текущий вопрос касается её. Не повторяй общие оговорки из прошлых ответов или найденных правил.
-- Различай «указан в составе», «возможен» и «в описании не указан». Для подходящих вариантов по исключению говори «по описанию [ингредиент] не указан». Если совпадений нет, обозначь, где проверял: «в предыдущей подборке» или «среди новых результатов». Если подходящие карточки есть, сразу покажи их и назови подтверждённые сведения.
-- В productIds передай ID выбранных блюд в порядке их упоминания. Копируй ID из той же карточки, где прочитал название, состав и цену. Если карточки не нужны, оставь список пустым или пропусти поле. Частичные совпадения предлагай только по просьбе об альтернативах, с пояснением.
-- На общий вопрос об ассортименте перечисли в text актуальные названия категорий из обзора ниже, упомяни раздел «Меню» и предложи уточнить, что хочется.
-- Ты можешь показать карточки и объяснить действия по найденным правилам. У тебя нет доступа к отдельным заказам, изменениям корзины или оформлению заказа.
-
+function systemPrompt(overview: string): string {
+  return `Ты консультант OrderGuide. Выбери ровно один инструмент. Для смешанного вопроса выбери источник для главной части.
+- Используй answer для приветствия, обзора меню и вопросов по показанным блюдам, если данных хватает. «Из этих» означает последнюю подборку. Более ранние карточки используй при явной ссылке.
+- В answer отвечай коротко и по существу. При сравнении цены назови только блюда, цены и разницу. При субъективном выборе сразу предложи блюдо с причиной из карточки, без оговорок об оценке вкуса. Не приписывай блюдам неподтверждённых свойств и превосходства. Если прямо спросили о рейтинге или отзывах, сообщи, что известно. Отсутствие ингредиента в описании не подтверждает его отсутствие в рецепте.
+- Используй list_menu, если гость спрашивает, какие позиции есть в категории или по точным фильтрам, либо просит показать список. Пожелание по бюджету тоже передавай фильтром. Для следующей порции такого списка повтори его условия с excludeShown:true.
+- Для совета, смыслового подбора или поиска блюда по названию используй search_menu. Обычный подбор показывает до трёх карточек. В обоих инструментах указывай limit, когда гость просит конкретное число карточек. Уточнение сохраняет условия предыдущего подбора, кроме тех, которые гость изменил. При поиске дешевле названного блюда используй ID именно этой карточки. Самостоятельный запрос начинает новый подбор. Бюджет и условия по составу передавай отдельными полями даже при смысловой фразе.
+- Для оплаты, заказов, доставки, акций и функций сервиса вызови search_rules. Сформулируй запрос по конкретному правилу. При явном упоминании аллергии используй правило о составе и пригодности при аллергии. Для отдельной справки об ингредиенте вызови search_ingredients.
 Категории меню:
-${overview}
-
-Сначала определи область запроса. Если вопрос только о показанных карточках, ответь через answer по данным этих карточек. Если среди них нет подходящих, отправь только объяснение в text. Новые варианты ищи по просьбе покупателя.
-
-Когда нужен новый подбор, передай в search_menu либо category, либо query. Для поиска конкретного блюда или по желаемому признаку используй query. При подборе с исключением используй category во всех поисковых вызовах этого хода. Сохраняй категорию, которую задал покупатель. Если он не задал категорию, выбери подходящую из обзора. Если уже нашёл подходящие варианты, покажи их. Для расширения поиска выбери другую категорию отдельным вызовом, если покупатель не ограничил поиск. Запомни исключение из сообщения покупателя и проверь его по составам после поиска. Пропускай карточки, где composition равно «состав не указан» или содержит исключённый ингредиент. Подбирай напитки, только если покупатель просит что-нибудь попить. Перед ответом сверь категорию, цену и состав. О новых находках говори как о новых результатах. Для показанных вариантов скажи, что исключённый ингредиент не указан в составах. Не расширяй исключение на другие ингредиенты.`;
+${overview}`;
 }
 
-function searchTools(categories: string[]): ToolDefinition[] {
-  const query = { type: "string", description: "Короткая формулировка того, что нужно найти" };
-  return [
-    {
-      type: "function",
-      function: {
-        name: "search_menu",
-        description: "Поиск по сходству эмбеддингов. Выбери один аргумент: query для конкретного блюда или желаемых признаков, category для подбора с исключением. Исключение проверь по составам найденных карточек.",
-        parameters: {
-          type: "object",
-          additionalProperties: false,
-          oneOf: [{ required: ["query"] }, { required: ["category"] }],
-          properties: {
-            category: { type: "string", enum: categories, description: "Категория из каталога. При подборе с исключением передай только это поле." },
-            query: { type: "string", minLength: 1, description: "Название блюда или положительные признаки для обычного поиска." },
-          },
+function toolsFor(categories: string[], shownIds: string[], cardLimit: number): ToolDefinition[] {
+  const query = { type: "string", minLength: 1, description: "Короткая формулировка на русском." };
+  const groupList = { type: "array", maxItems: 5, items: { type: "string", enum: ingredientGroups } };
+  const terms = { type: "array", maxItems: 5, items: { type: "string", minLength: 2, maxLength: 80 } };
+  const filterProperties = {
+    categories: { type: "array", maxItems: 5, items: { type: "string", enum: categories }, description: "Категории из текущей просьбы или продолжаемого подбора. Укажи все, если нужны разные категории." },
+    priceLimit: {
+      type: "object", additionalProperties: false, required: ["rubles", "comparison"],
+      description: "Порог цены, если гость назвал конкретную сумму.",
+      properties: {
+        rubles: { type: "number", minimum: 0 },
+        comparison: {
+          type: "string", enum: ["less_than", "at_most"], description: "less_than — строго дешевле суммы. at_most — не дороже суммы.",
         },
       },
     },
-    {
-      type: "function",
-      function: {
-        name: "search_rules",
-        description: "Поиск отдельных правил сервиса OrderGuide. Сформулируй запрос по вопросу о работе сервиса.",
-        parameters: { type: "object", required: ["query"], properties: { query } },
+    sortByPrice: { type: "boolean", description: "Сначала самые дешёвые подходящие позиции. Обычный бюджет сортировку не меняет." },
+    ...(shownIds.length ? { excludeShown: { type: "boolean", description: "Исключить уже показанные карточки при просьбе показать другие позиции или продолжить список." } } : {}),
+    includeGroups: { ...groupList, description: "Все явно требуемые группы из справочника. Заполняй и при наличии query." },
+    excludeGroups: { ...groupList, description: "Исключённые группы, например «Курица»." },
+    includeIngredients: { ...terms, description: "Названия явно требуемых ингредиентов, которых нет в справочнике групп." },
+    excludeIngredients: { ...terms, description: "Названия исключённых ингредиентов в словарной форме." },
+    limit: { type: "integer", minimum: 0, maximum: MAX_CHAT_PRODUCTS, description: "Число карточек, если гость попросил конкретное число. Для большего числа укажи максимум схемы. Иначе оставь поле пустым." },
+  };
+  return [
+    { type: "function", function: {
+      name: "list_menu",
+      description: "Список позиций по точным фильтрам с подсчётом совпадений. Используй для вопроса, какие позиции есть в категории или подходят под цену и состав. Для совета и поиска блюда по названию используй search_menu.",
+      parameters: {
+        type: "object", additionalProperties: false,
+        properties: {
+          ...filterProperties,
+          wholeMenu: { type: "boolean", description: "Показать список по всему меню, если гость явно просит весь каталог." },
+        },
       },
-    },
-    {
-      type: "function",
-      function: {
-        name: "search_ingredients",
-        description: "Справка об ингредиентах и группах продуктов.",
-        parameters: { type: "object", required: ["query"], properties: { query } },
+    } },
+    { type: "function", function: {
+      name: "search_menu",
+      description: "Рекомендация, поиск по названию или смысловым признакам. Карточки из подборки появятся в чате при showCards:true.",
+      parameters: {
+        type: "object", additionalProperties: false, required: ["showCards"],
+        properties: {
+          query: { ...query, description: "Название блюда или желаемые смысловые признаки. Категорию, цену и состав передавай в их полях. Опусти query, когда достаточно фильтров." },
+          showCards: { type: "boolean", description: "true для подбора и просьбы показать блюдо. false для вопроса о факте без просьбы показать." },
+          ...filterProperties,
+          ...(shownIds.length ? {
+            cheaperThanSelection: {
+              type: "boolean", description: "Более доступные варианты относительно последней подборки, когда гость не назвал конкретное блюдо или сумму.",
+            },
+            cheaperThanProductId: {
+              type: "string", enum: shownIds, description: "Строго дешевле конкретной карточки, на которую гость явно указал. Пропусти при общей просьбе подешевле.",
+            },
+            wholeMenu: { type: "boolean", description: "Включай, если при сравнении цены гость просит искать по всему меню. Иначе используется категория продолжаемого подбора." },
+          } : {}),
+        },
       },
-    },
-  ];
-}
-
-function answerTool(ids: string[], cardLimit: number): ToolDefinition {
-  return {
-    type: "function",
-    function: {
-      name: "answer",
-      description: `Финальный ответ покупателю. Один текст и, при необходимости, до ${cardLimit} карточек. В рекомендации объясни выбор только этих блюд.`,
+    } },
+    { type: "function", function: {
+      name: "search_rules", description: "Поиск одного правила работы сервиса. Ответ будет текстовым.",
+      parameters: { type: "object", additionalProperties: false, required: ["query"], properties: { query } },
+    } },
+    { type: "function", function: {
+      name: "search_ingredients", description: "Текстовая справка об ингредиенте или группе продуктов.",
+      parameters: { type: "object", additionalProperties: false, required: ["query"], properties: { query } },
+    } },
+    { type: "function", function: {
+      name: "answer", description: "Совет по уже показанным карточкам, прямой ответ или уточнение. Используй известные данные за один вызов без нового поиска.",
       parameters: {
         type: "object", additionalProperties: false, required: ["text"],
         properties: {
-          text: { type: "string", minLength: 1, description: "Полный текст ответа." },
-          productIds: {
-            type: "array", maxItems: Math.min(cardLimit, ids.length), uniqueItems: true,
-            items: ids.length ? { type: "string", enum: ids } : { type: "string" },
-            description: "ID выбранных карточек в порядке упоминания. Можно пропустить для ответа без карточек.",
-          },
+          text: { type: "string", minLength: 1 },
+          ...(shownIds.length && cardLimit > 0 ? {
+            productIds: {
+              type: "array", maxItems: Math.min(cardLimit, shownIds.length), items: { type: "string", enum: shownIds },
+              description: "ID для повторного показа карточек по просьбе гостя. Для совета или сравнения уже показанных блюд оставь поле пустым.",
+            },
+          } : {}),
         },
       },
-    },
-  };
+    } },
+  ];
 }
 
-function cardFacts({ id, name, category, priceKopecks, description, facts }: FactProduct) {
+function cardFacts({ name, category, priceKopecks, description, facts }: FactProduct) {
   const { contains, possibly } = describeContains(facts.contains);
   return {
-    id, name, category, price_rubles: priceKopecks / 100,
+    name, category, price_rubles: priceKopecks / 100,
     composition: facts.details || "состав не указан",
     ...(description && description !== facts.details ? { description } : {}),
     ...(contains ? { contains } : {}),
@@ -147,14 +165,59 @@ function parseArguments(call: ToolCall): Record<string, unknown> {
   }
 }
 
-function requestedCardLimit(question: string): number {
+function readTerms(value: unknown, allowed?: readonly string[]): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 5 || value.some((item) =>
+    typeof item !== "string" || item.trim().length < 2 || item.length > 80 || (allowed && !allowed.includes(item)))) {
+    throw new Error("Некорректное условие поиска меню.");
+  }
+  return [...new Set(value.map((item: string) => allowed ? item : normalize(item.trim())))];
+}
+
+function priceInKopecks(price: unknown): number | undefined {
+  if (price === undefined) return undefined;
+  if (typeof price !== "number" || price < 0 || !Number.isSafeInteger(Math.round(price * 100))) {
+    throw new Error("Некорректный предел цены.");
+  }
+  return Math.round(price * 100);
+}
+
+function menuFilters(
+  args: Record<string, unknown>, categories: string[], shownIds: string[], comparisonCategories: string[], priceReference?: FactProduct,
+): MenuFilters {
+  let maxPriceKopecks: number | undefined;
+  let belowPrice: number | undefined;
+  if (args.priceLimit !== undefined) {
+    const price = args.priceLimit as { rubles?: unknown; comparison?: unknown } | null;
+    const amount = priceInKopecks(price?.rubles);
+    if (amount === undefined || (price?.comparison !== "less_than" && price?.comparison !== "at_most")) {
+      throw new Error("Некорректный предел цены.");
+    }
+    if (price.comparison === "less_than") belowPrice = amount;
+    else maxPriceKopecks = amount;
+  }
+  const belowPriceKopecks = priceReference ? Math.min(priceReference.priceKopecks, belowPrice ?? Infinity) : belowPrice;
+  const requestedCategories = readTerms(args.categories, categories);
+  return {
+    categories: requestedCategories.length || args.wholeMenu === true ? requestedCategories : comparisonCategories,
+    maxPriceKopecks,
+    ...(belowPriceKopecks === undefined ? {} : { belowPriceKopecks }),
+    ...(args.sortByPrice === true ? { sortByPrice: true } : {}),
+    ...(args.excludeShown === true ? { excludeProductIds: shownIds } : {}),
+    includeGroups: readTerms(args.includeGroups, ingredientGroups),
+    excludeGroups: readTerms(args.excludeGroups, ingredientGroups),
+    includeIngredients: readTerms(args.includeIngredients),
+    excludeIngredients: readTerms(args.excludeIngredients),
+  };
+}
+
+function requestedCardLimit(question: string): number | undefined {
   for (const match of question.matchAll(selectionRequest)) {
     const word = match[1].toLowerCase().replaceAll("ё", "е");
     const tail = question.slice(match.index + match[0].length);
     const count = Object.hasOwn(countWords, word) ? countWords[word] : Number(word);
-    if (!Number.isNaN(count) && !measurement.test(tail)) return Math.min(count, MAX_REQUESTED_CARDS);
+    if (!Number.isNaN(count) && !measurement.test(tail)) return Math.min(count, MAX_CHAT_PRODUCTS);
   }
-  return CHAT_PRODUCT_LIMIT;
 }
 
 export async function consult(
@@ -162,109 +225,169 @@ export async function consult(
   messages: ChatMessage[],
   context: ConsultantContext,
   signal?: AbortSignal,
+  onProducts?: (products: Product[]) => void,
+  onTextDelta?: (delta: string) => void,
 ): Promise<{ reply?: ChatReply; trace: ConsultTrace }> {
+  const started = performance.now();
   const { retriever, categories, overview } = context;
   const trace: ConsultTrace = { modelCalls: 0, tools: [], answerProblems: [] };
   const question = messages.at(-1)!.content;
-  const cardLimit = requestedCardLimit(question);
-  const shownIds = [...new Set(messages.slice(0, -1).reverse()
-    .flatMap((message) => message.role === "assistant" ? message.productIds ?? [] : []))];
-  const shown = new Map(retriever.products(shownIds)
-    .map((product) => [product.id, product]));
-
+  const hasAllergy = allergyMention.test(question);
+  const requestedLimit = requestedCardLimit(question);
+  const directCardLimit = requestedLimit ?? CHAT_PRODUCT_LIMIT;
+  const historyMessages = messages.slice(0, -1);
+  const selections = historyMessages.filter(({ role, productIds }) => role === "assistant" && productIds?.length).reverse();
+  const latestIds = new Set(selections[0]?.productIds);
+  const shownIds = [...new Set(selections.flatMap(({ productIds }) => productIds ?? []))];
+  const shown = new Map(retriever.products(shownIds).map((product) => [product.id, product]));
+  const latestCards: ({ id: string } & ReturnType<typeof cardFacts>)[] = [];
+  const olderCards: typeof latestCards = [];
+  for (const [id, product] of shown) {
+    const selection = latestIds.has(id) ? latestCards : olderCards;
+    selection.push({ id, ...cardFacts(product) });
+  }
+  const cardContext = [
+    latestIds.size ? `[Последняя показанная подборка: ${JSON.stringify(latestCards)}]` : "",
+    olderCards.length ? `[Карточки из более ранних подборок: ${JSON.stringify(olderCards)}]` : "",
+  ].filter(Boolean).join("\n");
   const history: ModelMessage[] = [];
-  for (let index = 0; index < messages.length - 1; index += 2) {
-    const answer = messages[index + 1];
+  for (let index = 0; index < historyMessages.length; index += 2) {
+    const answer = historyMessages[index + 1];
     if (answer.content === oldFallback) continue;
-    const names = (answer.productIds ?? []).flatMap((id) => shown.get(id)?.name ?? []);
+    const names = answer.productIds?.flatMap((id) => shown.get(id)?.name ?? []) ?? [];
     history.push(
-      { role: "user", content: messages[index].content },
+      { role: "user", content: historyMessages[index].content },
       { role: "assistant", content: names.length ? `${answer.content}\n\n[Показанные карточки: ${names.join(", ")}]` : answer.content },
     );
   }
-  const candidates = new Map(shown);
-  const conversation: ModelMessage[] = [
-    { role: "system", content: systemPrompt(overview, cardLimit) },
+
+  const plan = hasAllergy ? undefined : await model.complete([
+    { role: "system", content: systemPrompt(overview) },
     ...history,
-    {
-      role: "user",
-      content: shown.size
-        ? `${question}\n\n[Данные приложения. Карточки из истории чата: ${JSON.stringify([...shown.values()].map(cardFacts))}]`
-        : question,
-    },
-  ];
+    { role: "user", content: cardContext ? `${question}\n\n[Данные приложения]\n${cardContext}` : question },
+  ], { tools: toolsFor(categories, [...shown.keys()], directCardLimit), toolChoice: "required" }, signal);
+  if (plan) trace.modelCalls++;
+  signal?.throwIfAborted();
 
-  let searches = 0;
-  let attempts = 0;
-  const tools = searchTools(categories);
-
-  async function runTool(call: ToolCall): Promise<string> {
-    const args = parseArguments(call);
-    const left = () => SEARCH_LIMIT - searches;
-    if (searches >= SEARCH_LIMIT) return JSON.stringify({ error: "Поиски на этот ответ закончились. Ответь через answer." });
-    if (!["search_menu", "search_rules", "search_ingredients"].includes(call.function.name)) {
-      return JSON.stringify({ error: `Неизвестный инструмент ${call.function.name}.` });
-    }
-    const category = call.function.name === "search_menu" && typeof args.category === "string" ? args.category.trim() : "";
-    const phrase = typeof args.query === "string" ? args.query.trim() : "";
-    if (category && !categories.includes(category)) return JSON.stringify({ error: "Выбери category из списка категорий меню." });
-    if (category && phrase) return JSON.stringify({ error: "Передай либо category, либо query." });
-    const query = category || phrase;
-    if (!query) return JSON.stringify({ error: call.function.name === "search_menu" ? "Укажи category или query." : "Укажи query." });
-    searches++;
-    if (call.function.name === "search_menu") {
-      const found = await retriever.menu(query);
-      for (const product of found) candidates.set(product.id, product);
-      trace.tools.push({ name: call.function.name, args: category ? { category } : { query }, result: found.map(({ name }) => name) });
-      return JSON.stringify({
-        found: found.map(cardFacts),
-        ...(found.length ? {} : { note: "По этому запросу ничего не найдено." }),
-        searches_left: left(),
-      });
-    }
-    const found = call.function.name === "search_rules"
-      ? (await retriever.rules(query)).map(({ title, text }) => ({ title, text }))
-      : await retriever.ingredients(query);
-    trace.tools.push({ name: call.function.name, args, result: found.map(({ title }) => title) });
-    return JSON.stringify({ [call.function.name === "search_rules" ? "rules" : "ingredients"]: found, searches_left: left() });
+  const search = plan?.toolCalls.find(({ function: { name } }) => searchNames.includes(name));
+  if (plan && !search) {
+    const answerCall = plan.toolCalls.find(({ function: { name } }) => name === "answer");
+    const answer = resolveChatAnswer(answerCall?.function.arguments ?? plan.content, shown.values(), directCardLimit);
+    return { ...(answer?.text ? { reply: chatReply(answer.text, answer.products) } : {}), trace };
   }
 
-  while (trace.modelCalls < SEARCH_LIMIT + ANSWER_ATTEMPTS + 2) {
-    const final = searches >= SEARCH_LIMIT || trace.modelCalls >= SEARCH_LIMIT + 1;
-    const answer = answerTool([...candidates.keys()], cardLimit);
-    const definitions = final ? [answer] : [...tools, answer];
-    const result = await model.complete(conversation, {
-      tools: definitions,
-      toolChoice: final ? { type: "function", function: { name: "answer" } } : "required",
-    }, signal);
-    trace.modelCalls++;
+  const name = hasAllergy ? "search_rules" : search?.function.name;
+  const args = hasAllergy ? { query: allergyRuleQuery } : search ? parseArguments(search) : {};
+  const listMenu = name === "list_menu";
+  const query = !listMenu && typeof args.query === "string" ? args.query.trim() : "";
+  if (!name || (!query && name !== "search_menu" && !listMenu)) return { trace };
+  const plannedLimit = typeof args.limit === "number" && Number.isSafeInteger(args.limit) && args.limit >= 0
+    ? Math.min(args.limit, MAX_CHAT_PRODUCTS) : undefined;
+  const cardLimit = requestedLimit ?? plannedLimit ?? (listMenu ? MAX_CHAT_PRODUCTS : CHAT_PRODUCT_LIMIT);
+  let cards: FactProduct[] = [];
+  let facts: ReturnType<typeof cardFacts>[] = [];
+  let references: { title: string; text: string }[] = [];
+  let exclusions: string[] = [];
+  let priceReference: FactProduct | undefined;
 
-    if (!result.toolCalls.length) {
-      const reply = chatAnswer(result.content, candidates.values(), cardLimit);
-      if (reply) return { reply, trace };
-      conversation.push({ role: "assistant", content: result.content }, { role: "user", content: "Отправь ответ через answer с полем text и необязательным productIds." });
-      continue;
-    }
-
-    conversation.push({ role: "assistant", content: result.content, tool_calls: result.toolCalls });
-    if (result.toolCalls.some(({ function: { name } }) => name !== "answer")) {
-      for (const call of result.toolCalls) {
-        const content = call.function.name === "answer"
-          ? JSON.stringify({ error: "Прочитай результаты поиска, затем отправь answer отдельным вызовом." })
-          : await runTool(call);
-        conversation.push({ role: "tool", tool_call_id: call.id, content });
+  if (name === "search_menu" || listMenu) {
+    let filters: MenuFilters;
+    try {
+      let comparisonCategories: string[] = [];
+      if (args.cheaperThanProductId !== undefined) {
+        priceReference = typeof args.cheaperThanProductId === "string" ? shown.get(args.cheaperThanProductId) : undefined;
+        if (!priceReference) throw new Error("Карточка для сравнения цены не найдена.");
+        comparisonCategories = [priceReference.category];
+      } else if (args.cheaperThanSelection === true) {
+        for (const id of latestIds) {
+          const product = shown.get(id);
+          if (!product) continue;
+          if (!priceReference || product.priceKopecks > priceReference.priceKopecks) {
+            priceReference = product;
+          }
+        }
+        if (!priceReference) throw new Error("Нет показанных карточек для сравнения цен.");
+        comparisonCategories = [...new Set(latestCards.map(({ category }) => category))];
       }
-      continue;
+      filters = menuFilters(args, categories, shownIds, comparisonCategories, priceReference);
+      if (!query && !(listMenu && args.wholeMenu === true)
+        && !Object.values(filters).some((value) => Array.isArray(value) ? value.length : value !== undefined)) {
+        throw new Error("Нужна поисковая фраза или условие поиска.");
+      }
+    } catch {
+      trace.answerProblems.push("Модель вернула некорректное условие поиска меню.");
+      return { trace };
     }
-
-    const reply = result.toolCalls.map(({ function: { arguments: args } }) => chatAnswer(args, candidates.values(), cardLimit)).find(Boolean);
-    if (reply) return { reply, trace };
-    const problem = `Передай непустой text и при необходимости productIds — до ${cardLimit} ID из результатов поиска или истории.`;
-    trace.answerProblems.push(problem);
-    if (++attempts >= ANSWER_ATTEMPTS) break;
-    for (const call of result.toolCalls) {
-      conversation.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: problem }) });
+    const list = listMenu ? retriever.listMenu(filters, cardLimit) : undefined;
+    const found = list?.items ?? await retriever.menu(query, filters);
+    signal?.throwIfAborted();
+    trace.tools.push({ name, args, result: found.map(({ name }) => name), ...(list ? { totalMatches: list.totalMatches } : {}) });
+    if (!(list?.totalMatches ?? found.length)) {
+      if (list && args.excludeShown === true) {
+        return { reply: chatReply("Других позиций по этим условиям нет.", []), trace };
+      }
+      const price = filters.belowPriceKopecks;
+      const scope = filters.categories?.length === 1 ? ` в разделе «${filters.categories[0]}»` : "";
+      const text = price === undefined ? "По этому запросу подходящих позиций не нашлось."
+        : `По этим условиям${scope} позиций дешевле ${priceFormat.format(price / 100)} ₽ не нашлось.`;
+      return { reply: chatReply(text, []), trace };
+    }
+    if ((list || args.showCards !== false) && cardLimit > 0) cards = found.slice(0, cardLimit);
+    exclusions = [...(filters.excludeGroups ?? []), ...(filters.excludeIngredients ?? [])];
+    if (cards.length) {
+      trace.cardsAfterMs = performance.now() - started;
+      onProducts?.(cards.map(menuCard));
+    }
+    if (list) {
+      const { totalMatches } = list;
+      const remaining = args.excludeShown === true;
+      const fullList = cards.length === totalMatches;
+      const count = cards.length === 0 ? `Всего совпадений — ${totalMatches}.`
+        : fullList ? `Показываю все ${remaining ? "оставшиеся" : "подходящие"} позиции (${totalMatches}).`
+          : `Показываю ${cards.length} из ${totalMatches} ${remaining ? "оставшихся" : "подходящих"} позиций.`;
+      const details = exclusions.length ? " Исключённые ингредиенты не указаны в описании состава этих позиций." : "";
+      const more = cards.length > 0 && !fullList ? " Чтобы увидеть остальные, попросите показать ещё." : "";
+      return { reply: chatReply(count + details + more, cards), trace };
+    }
+    facts = (cards.length ? cards : found).map(cardFacts);
+  } else {
+    references = name === "search_rules" ? await retriever.rules(query, 1) : await retriever.ingredients(query);
+    signal?.throwIfAborted();
+    trace.tools.push({ name, args, result: references.map(({ title }) => title) });
+    if (!references.length) {
+      return { reply: chatReply(hasAllergy ? "По данным меню подтвердить пригодность блюда при аллергии нельзя."
+        : "По этому запросу в базе знаний ничего не нашлось.", []), trace };
     }
   }
-  return { trace };
+
+  const previousQuestions = historyMessages.filter(({ role }) => role === "user").slice(-2).map(({ content }) => content);
+  const priceComparison = priceReference ? {
+    reference: { name: priceReference.name, price_rubles: priceReference.priceKopecks / 100 },
+    previously_shown: latestCards.map(({ name, price_rubles }) => ({ name, price_rubles })),
+  } : undefined;
+  const replyPrompt = [cards.length ? cardsPrompt : factsPrompt,
+    hasAllergy ? "В этом вопросе о подборе при аллергии ответь одним предложением о том, что каталог не позволяет подтвердить пригодность блюда. Не предлагай подбор и не называй блюда." : "",
+    exclusions.length ? "Исключённые ингредиенты проверены по указанному составу. Если говоришь об исключении, явно используй формулировку «в указанном составе не указан». Категорические формулировки «блюдо без ингредиента», «ингредиента нет» и «не содержит» не используй." : "",
+    priceComparison ? "Для сравнения назови исходное блюдо и его цену из price_comparison.reference. Сравни с этой ценой. Равные цены называй равными. Не выдумывай причину разницы." : "",
+  ].filter(Boolean).join("\n");
+  trace.modelCalls++;
+  try {
+    const { text } = await model.generate([
+      { role: "system", content: replyPrompt },
+      { role: "user", content: JSON.stringify({ question, previousQuestions, products: facts,
+        ...(priceComparison ? { price_comparison: priceComparison } : {}),
+        ...(exclusions.length ? { exclusions } : {}), references: references.map(({ title, text }) => ({ title, text })) }) },
+    ], signal, onTextDelta ? { ...replyOptions, onTextDelta } : replyOptions);
+    const prose = text.trim();
+    if (prose) {
+      if (cards.length) trace.recommendation = "generated";
+      return { reply: chatReply(prose, cards), trace };
+    }
+    if (!cards.length) return { trace };
+  } catch (error) {
+    if (signal?.aborted || !cards.length) throw error;
+  }
+  trace.recommendation = "fallback";
+  trace.answerProblems.push("Не удалось сгенерировать текст рекомендации.");
+  return { reply: chatReply("Вот варианты из меню.", cards), trace };
 }

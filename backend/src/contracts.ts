@@ -42,6 +42,7 @@ export const CHAT_INPUT_LIMIT = 4000;
 export const CHAT_REPLY_CONTEXT_LIMIT = 12000;
 export const CHAT_HISTORY_TURNS = 6;
 export const CHAT_PRODUCT_LIMIT = 3;
+export const MAX_CHAT_PRODUCTS = 10;
 
 export interface ChatMessage {
   role: "user" | "assistant";
@@ -57,3 +58,9 @@ export type ChatBlock =
 export interface ChatReply {
   blocks: ChatBlock[];
 }
+
+export type ChatEvent =
+  | { type: "products"; products: Product[] }
+  | { type: "text_delta"; delta: string }
+  | { type: "reply"; reply: ChatReply }
+  | { type: "error"; code: string; message: string };

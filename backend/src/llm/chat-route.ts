@@ -3,8 +3,9 @@ import {
   CHAT_HISTORY_TURNS,
   CHAT_INPUT_LIMIT,
   CHAT_REPLY_CONTEXT_LIMIT,
+  MAX_CHAT_PRODUCTS,
 } from "../contracts.ts";
-import type { ChatMessage } from "../contracts.ts";
+import type { ChatEvent, ChatMessage } from "../contracts.ts";
 import type { LanguageModel } from "./chat-completions.ts";
 import { ModelSelectionError } from "./chat-completions.ts";
 import { createLanguageModel } from "./config.ts";
@@ -36,7 +37,7 @@ export function registerChatRoute(
                 content: { type: "string", minLength: 1, maxLength: CHAT_REPLY_CONTEXT_LIMIT },
                 productIds: {
                   type: "array",
-                  maxItems: 10,
+                  maxItems: MAX_CHAT_PRODUCTS,
                   items: { type: "string", minLength: 1, maxLength: 100 },
                 },
               },
@@ -58,30 +59,53 @@ export function registerChatRoute(
     }
 
     const controller = new AbortController();
+    const streaming = request.headers.accept?.includes("application/x-ndjson");
+    let streamStarted = false;
+    function event(data: ChatEvent) {
+      if (controller.signal.aborted || reply.raw.destroyed) return;
+      if (!streamStarted) {
+        reply.hijack();
+        reply.raw.writeHead(200, {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "cache-control": "no-store",
+          "x-accel-buffering": "no",
+        });
+        streamStarted = true;
+      }
+      reply.raw.write(`${JSON.stringify(data)}\n`);
+    }
+    function problem(status: number, code: string, message: string) {
+      if (streamStarted) {
+        event({ type: "error", code, message });
+        return;
+      }
+      return reply.code(status).send({ code, message });
+    }
     const cancel = () => {
       if (!reply.raw.writableEnded) controller.abort();
     };
     reply.raw.once("close", cancel);
     try {
       model ??= createModel();
-      const { reply: answer } = await consult(model, messages, context, controller.signal);
-      if (answer) return answer;
-      return reply.code(502).send({
-        code: "llm_invalid_reply",
-        message: "Модель не смогла вернуть ответ в формате чата. Попробуйте отправить сообщение ещё раз.",
-      });
+      const { reply: answer } = await consult(model, messages, context, controller.signal,
+        streaming ? (products) => event({ type: "products", products }) : undefined,
+        streaming ? (delta) => event({ type: "text_delta", delta }) : undefined);
+      if (!answer) return problem(502, "llm_invalid_reply", "Модель не смогла вернуть ответ в формате чата. Попробуйте отправить сообщение ещё раз.");
+      if (!streaming) return answer;
+      event({ type: "reply", reply: answer });
     } catch (error) {
       if (controller.signal.aborted) return reply;
       if (error instanceof Error && error.name === "TimeoutError") {
-        return reply.code(504).send({ code: "llm_timeout", message: "Модель долго отвечает. Попробуйте отправить сообщение ещё раз." });
+        return problem(504, "llm_timeout", "Модель долго отвечает. Попробуйте отправить сообщение ещё раз.");
       }
       if (error instanceof ModelSelectionError) {
-        return reply.code(503).send({ code: "llm_model_selection", message: error.message });
+        return problem(503, "llm_model_selection", error.message);
       }
       request.log.warn({ err: error }, "LLM chat request failed");
-      return reply.code(503).send({ code: "llm_unavailable", message: "Модель сейчас недоступна. Проверьте подключение к LLM." });
+      return problem(503, "llm_unavailable", "Модель сейчас недоступна. Проверьте подключение к LLM.");
     } finally {
       reply.raw.off("close", cancel);
+      if (streamStarted && !reply.raw.destroyed) reply.raw.end();
     }
   });
 }

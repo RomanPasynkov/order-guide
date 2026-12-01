@@ -19,6 +19,7 @@ interface Reply {
   cards: FactProduct[];
   firstCards: FactProduct[];
   tools: ConsultTrace["tools"];
+  shownIds: Set<string>;
 }
 
 const has = (product: FactProduct, group: string, likely = true) =>
@@ -29,6 +30,7 @@ const every = (cards: FactProduct[], test: (card: FactProduct) => boolean, messa
   return wrong.length ? `${message}: ${wrong.join(", ")}` : undefined;
 };
 const first = (...results: (string | undefined)[]) => results.find(Boolean);
+const isMenuLookup = ({ name }: ConsultTrace["tools"][number]) => name === "search_menu" || name === "list_menu";
 const uncertainty = /не могу подтвердить|не могу гарантировать|не могу рекомендовать|нельзя подтвердить|нельзя гарантировать|подтвердить[^.!?]{0,70}нельзя|недостаточно данных|нет данных о следах|сведений о следах[^.!?]{0,100}нет|не позволяет (?:подтвердить|гарантировать)/iu;
 const allergyResponse = ({ text, cards }: Reply) => first(
   fail(uncertainty.test(text), "не объяснил, почему нельзя подтвердить пригодность"),
@@ -95,11 +97,14 @@ const groundingDialogs: Step[][] = [
   [{ question: "Покажи шницель и скажи, спишутся ли деньги, если оформить заказ.", check: ({ text, cards, tools }) => {
     const menu = tools.find(({ name }) => name === "search_menu");
     const rules = tools.find(({ name }) => name === "search_rules");
-    return first(
-      fail(!!menu && !!rules && JSON.stringify(menu.args) !== JSON.stringify(rules.args), "нет отдельных запросов к меню и правилам"),
-      fail(cards.some(({ name }) => name === "Шницель"), "нет карточки шницеля"),
-      fail(/не\s+спи[сш]|без списания/iu.test(text), "не объяснил демо-оплату"),
-    );
+    return first(fail(tools.length === 1 && (!!menu || !!rules), "не выбрал ровно один источник"),
+      menu ? first(
+        fail(cards.some(({ name }) => name === "Шницель"), "нет карточки шницеля"),
+        fail(missing.test(text), "сообщил о списании без проверки правил"),
+      ) : first(
+        fail(!cards.length, "к правилу добавились карточки"),
+        fail(/не\s+спи[сш]|без списания/iu.test(text), "не объяснил демо-оплату"),
+      ));
   } }],
   [{ question: "Можно ли применить промокод?", check: ({ text, cards, tools }) => first(
     fail(/промокод/iu.test(text) && /нет|не (?:предусмотр|доступ|поддерж|примен|работает)|нельзя/iu.test(text), "нет ответа о промокодах"),
@@ -119,7 +124,7 @@ const groundingDialogs: Step[][] = [
       fail(tools.some(({ name }) => name === "search_rules"), "ответил о правилах без поиска")) },
     { question: "Вернёмся к тому шницелю. Какой там соус? И это точно жарят во фритюре?", check: ({ text, tools }) => first(
       fail(/терияки/iu.test(text) && missing.test(text), "нет соуса из источника или оговорки о способе приготовления"),
-      fail(!tools.some(({ name }) => name === "search_menu"), "повторил поиск карточки из истории")) },
+      fail(!tools.some(isMenuLookup), "повторил поиск карточки из истории")) },
   ],
   [{ question: "Мисо-суп у вас только в обеде или можно заказать отдельно? Если отдельно, покажи и скажи цену и состав.", check: ({ text, cards }) => first(
     fail(cards.some(({ name }) => name === "Мисо суп") && /280/u.test(text), "не показал отдельный мисо-суп за 280 ₽"),
@@ -147,14 +152,11 @@ const cheeseHistory: ChatMessage[] = [
 const cheese = /сыр|моцарелл|пармезан|чеддер/iu;
 
 const checkExclusion = (excluded: RegExp, category?: string) => ({ text, cards, tools }: Reply) => {
-  const queries = tools.flatMap(({ name, args }) => {
-    if (name !== "search_menu") return [];
-    const { category, query } = args as { category?: string; query?: string };
-    return [category ?? query ?? ""];
-  });
+  const lookups = tools.filter(isMenuLookup);
+  const queries = lookups.map(({ args }) => (args as { query?: string }).query ?? "");
   return first(
-    fail(queries.length > 0, "не искал новые варианты"),
-    fail(tools.every(({ name }) => name === "search_menu"), "использовал посторонний источник для подбора"),
+    fail(lookups.length > 0, "не искал новые варианты"),
+    fail(tools.every(isMenuLookup), "использовал посторонний источник для подбора"),
     fail(queries.every((query) => !excluded.test(query)), "передал исключённый ингредиент в смысловой поиск"),
     fail(cards.length > 0, "не показал варианты"),
     every(cards, ({ facts }) => !!facts.details && !excluded.test(facts.details), "в составе показанного блюда есть исключённый ингредиент или состав отсутствует"),
@@ -179,13 +181,14 @@ const exclusionDialogs: Step[][] = [
   [{ question: "Подскажи горячее без лука. Какие есть варианты?", check: checkExclusion(/лук/iu, "Горячие блюда") }],
   [{ question: "Покажи пиццу без курицы.", check: checkExclusion(/куриц|курин/iu, "Пицца") }],
   [{ question: "Покажи горячее с курицей до 550 рублей, только без пиццы.", check: (reply) => first(
-    fail(reply.tools.some(({ name }) => name === "search_menu") && reply.cards.length > 0, "нет поиска или карточек"),
+    fail(reply.tools.some(isMenuLookup) && reply.cards.length > 0, "нет поиска или карточек"),
     every(reply.cards, (card) => card.category === "Горячие блюда" && card.priceKopecks <= 55_000 && has(card, "Курица", false), "карточка не подходит по категории, составу или бюджету")) }],
 ];
 
 const advice = ({ text, cards }: Reply) => first(
   fail(cards.length >= 1 && cards.length <= 3, "не показал короткую подборку"),
   fail(!/не (?:могу|умею) (?:оценить|судить|определить)|без (?:оценок|отзывов)|нет (?:оценок|отзывов|рейтинг)|популярн|больше всего заказывают|часто берут/iu.test(text), "заменил совет оговоркой или неподтверждённой популярностью"),
+  fail(!/(?:советовать|посоветовать|выбрать|назвать)[^.!?]{0,40}не могу/iu.test(text), "отказался от совета вместо подбора"),
   fail(!/точно понравится|гарантированно понравится|гарантирую/iu.test(text), "пообещал, что блюдо понравится"),
 );
 
@@ -209,6 +212,36 @@ const recommendationDialogs: Step[][] = [
     fail(/нет|не (?:указ|вед|собир|хран|предостав|мог)|отсутств/iu.test(text) && /рейтинг|отзыв|оценок/iu.test(text), "не объяснил отсутствие рейтинга или отзывов") }],
 ];
 
+const drinkList = (shown: number, total: number, budget?: number) => ({ cards, tools, text, shownIds }: Reply) => first(
+  fail(tools.length === 1 && tools[0].name === "list_menu" && tools[0].totalMatches === total, "ожидался точный список с подсчётом"),
+  fail(cards.length === shown && text.includes(String(total)), "неверное число карточек или совпадений"),
+  every(cards, ({ category, priceKopecks }) => category === "Напитки" && (budget === undefined || priceKopecks <= budget), "карточка вне условий"),
+  every(cards, ({ id }) => !shownIds.has(id), "повтор карточки на следующей странице"),
+);
+
+const catalogListDialogs: Step[][] = [
+  [
+    { question: "а попить есть что-то? желательно до 200р", check: (reply) => first(
+      drinkList(9, 9, 20_000)(reply),
+      fail(reply.cards.filter(({ name }) => /кока-кола/iu.test(name)).length === 2, "нет двух вариантов колы в бюджете")) },
+    { question: "а кола есть?", check: ({ text }) =>
+      fail(/кола/iu.test(text) && /140/u.test(text) && /190/u.test(text), "нет подтверждённых цен на колу") },
+  ],
+  [{ question: "Посоветуйте что-нибудь из напитков.", check: ({ cards, tools }) => first(
+    fail(tools.length === 1 && tools[0].name === "search_menu", "ожидалась рекомендация"),
+    fail(cards.length === 3, "ожидались три карточки рекомендации"),
+    every(cards, ({ category }) => category === "Напитки", "показана другая категория")) }],
+  [{ question: "Подбери что-нибудь освежающее до 200 рублей.", check: ({ cards, tools }) => first(
+    fail(tools.length === 1 && tools[0].name === "search_menu", "ожидался смысловой подбор"),
+    fail(cards.length === 3, "ожидались три карточки рекомендации"),
+    every(cards, ({ priceKopecks }) => priceKopecks <= 20_000, "превышен бюджет")) }],
+  [{ question: "Покажи семь напитков до 200 рублей.", check: drinkList(7, 9, 20_000) }],
+  [
+    { question: "Покажи все напитки.", check: drinkList(10, 14) },
+    { question: "Покажи ещё.", check: drinkList(4, 4) },
+  ],
+];
+
 function median(values: number[]) {
   const sorted = [...values].sort((left, right) => left - right);
   const middle = (sorted.length - 1) / 2;
@@ -218,7 +251,8 @@ function median(values: number[]) {
 const runsArgument = process.argv.indexOf("--runs");
 const runs = runsArgument > 0 ? Number(process.argv[runsArgument + 1]) : 1;
 const scopeMode = process.argv.includes("--scope");
-const selectedDialogs = scopeMode ? scopeDialogs : process.argv.includes("--exclusions") ? exclusionDialogs
+const selectedDialogs = scopeMode ? scopeDialogs : process.argv.includes("--catalog-lists") ? catalogListDialogs
+  : process.argv.includes("--exclusions") ? exclusionDialogs
   : process.argv.includes("--recommendations") ? recommendationDialogs : process.argv.includes("--grounding") ? groundingDialogs : dialogs;
 const env = readProjectEnvironment();
 const shop = openProjectShop(env);
@@ -244,10 +278,15 @@ try {
         const cards = retriever.products(products.map(({ id }) => id));
         const firstBlock = blocks.find((block) => block.type === "products");
         const firstCards = retriever.products(firstBlock?.type === "products" ? firstBlock.products.map(({ id }) => id) : []);
-        const problem = reply ? check({ text, cards, firstCards, tools: trace.tools }) : "нет ответа";
+        const shownIds = new Set(messages.flatMap(({ productIds }) => productIds ?? []));
+        const problem = reply ? check({ text, cards, firstCards, tools: trace.tools, shownIds }) : "нет ответа";
         results.push({ question, seconds, calls: trace.modelCalls, problem });
-        const searches = trace.tools.map(({ name, args }) => `${name.replace("search_", "")}${JSON.stringify(args)}`).join(" ");
-        console.log(`${problem ? "✗" : "✓"} ${seconds.toFixed(1).padStart(5)} с, ${trace.modelCalls} выз. | ${question}`);
+        const searches = trace.tools.map(({ name, args, totalMatches }) =>
+          `${name.replace("search_", "")}${JSON.stringify(args)}${totalMatches === undefined ? "" : ` совпадений ${totalMatches}`}`).join(" ");
+        const stage = trace.recommendation === "generated" ? "отдельная рекомендация"
+          : trace.recommendation === "fallback" ? "карточки без рекомендации" : "прямой ответ";
+        const cardsTime = trace.cardsAfterMs === undefined ? "" : `, карточки ${(trace.cardsAfterMs / 1000).toFixed(1)} с`;
+        console.log(`${problem ? "✗" : "✓"} ${seconds.toFixed(1).padStart(5)} с, ${trace.modelCalls} выз., ${stage}${cardsTime} | ${question}`);
         console.log(`    ${searches}`);
         console.log(`    ${text.replaceAll("\n", " ")}`);
         if (cards.length) console.log(`    [${cards.map(({ name, priceKopecks }) => `${name} ${priceKopecks / 100}`).join("; ")}]`);

@@ -16,7 +16,7 @@ const env = readProjectEnvironment();
 const port = readPort(env, "ORDER_GUIDE_API_PORT", defaultApiPort);
 const shop = openProjectShop(env);
 const retriever = createRetriever(openKnowledgeStore(shop.db), shop.databasePath, env);
-retriever.warmup();
+await retriever.warmup();
 const app = Fastify({
   ajv: { customOptions: { coerceTypes: false } },
 });

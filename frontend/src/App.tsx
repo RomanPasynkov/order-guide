@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from "react-router";
 import type { Cart, Order, OrderStatus, Product } from "../../backend/src/contracts";
 import { errorMessage, loadShop, placeOrder, updateOrderStatus, updateQuantity } from "./api";
-import { CartPanel } from "./cart/CartPanel";
+import { CartDrawer, CartPanel, dishCount } from "./cart/CartPanel";
+import { formatPrice } from "./format";
+import { Icon } from "./icons";
 import { ChatPage } from "./pages/ChatPage";
 import { MenuPage } from "./pages/MenuPage";
 import { OrdersPage } from "./pages/OrdersPage";
@@ -19,15 +21,25 @@ export function App() {
   const [orderNumber, setOrderNumber] = useState<number | null>(null);
   const [pending, setPending] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatStarted, setChatStarted] = useState(false);
+  const [query, setQuery] = useState("");
   const lock = useRef(false);
-  const cartControl = useRef<HTMLDivElement>(null);
-  const cartButton = useRef<HTMLButtonElement>(null);
+  const chatWidget = useRef<HTMLDivElement>(null);
+  const chatButton = useRef<HTMLButtonElement>(null);
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const onChatPage = pathname === "/chat";
 
   useEffect(() => {
     setCartOpen(false);
+    if (pathname === "/chat") setChatOpen(false);
     window.scrollTo(0, 0);
   }, [pathname]);
+
+  useEffect(() => {
+    if (chatOpen) chatWidget.current?.querySelector("textarea")?.focus();
+  }, [chatOpen]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -43,30 +55,19 @@ export function App() {
     return () => controller.abort();
   }, [attempt]);
 
-  useEffect(() => {
-    if (!cartOpen) return;
+  function openChat() {
+    setChatStarted(true);
+    setChatOpen(true);
+  }
 
-    function dismissOutside(event: PointerEvent) {
-      if (event.target instanceof Node && !cartControl.current?.contains(event.target)) {
-        setCartOpen(false);
-      }
-    }
+  function closeChat() {
+    setChatOpen(false);
+    chatButton.current?.focus();
+  }
 
-    function dismissOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") closeCart();
-    }
-
-    document.addEventListener("pointerdown", dismissOutside);
-    document.addEventListener("keydown", dismissOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", dismissOutside);
-      document.removeEventListener("keydown", dismissOnEscape);
-    };
-  }, [cartOpen]);
-
-  function closeCart() {
-    setCartOpen(false);
-    cartButton.current?.focus();
+  function search(value: string) {
+    setQuery(value);
+    if (pathname !== "/") void navigate("/");
   }
 
   const products = new Map(menu.map((product) => [product.id, product]));
@@ -138,55 +139,89 @@ export function App() {
     </div>
   ) : !ready ? <p className="page-state" role="status">Загружаем данные…</p> : null;
 
+  const cartProps = {
+    cart, products, itemCount, pending, orderNumber, onQuantityChange: changeQuantity, onCheckout: checkout,
+  };
+
   return (
-    <>
+    <div className={pathname === "/" ? "app app-menu" : "app"}>
       <header className="site-header">
-        <div className="shell header-content">
-          <Link to="/" className="brand"><span className="brand-mark" aria-hidden="true">O</span>OrderGuide</Link>
+        <div className="header-content">
+          <Link to="/" className="brand"><span className="brand-mark" aria-hidden="true">O</span><span>OrderGuide</span></Link>
           <nav className="site-nav" aria-label="Разделы сайта">
             <NavLink to="/" end>Меню</NavLink>
+            <NavLink to="/chat">Консультант</NavLink>
             <NavLink to="/orders">Мои заказы</NavLink>
-            <NavLink to="/chat">Чат</NavLink>
           </nav>
+          <form className="site-search" role="search" onSubmit={(event) => event.preventDefault()}>
+            <Icon name="search" size={18} />
+            <label className="sr-only" htmlFor="menu-search">Поиск по меню</label>
+            <input
+              id="menu-search" type="search" value={query} autoComplete="off"
+              placeholder="Искать блюдо или ингредиент"
+              onChange={(event) => search(event.target.value)}
+            />
+          </form>
           {ready && (
-              <div className="basket-control" ref={cartControl}>
-                <button
-                  className="basket-trigger"
-                  type="button"
-                  ref={cartButton}
-                  aria-expanded={cartOpen}
-                  aria-controls="cart"
-                  onClick={() => setCartOpen((open) => !open)}
-                >
-                  <span className="bag-icon" aria-hidden="true"></span>
-                  Корзина <span className="count" aria-live="polite">{itemCount}</span>
-                </button>
-                <CartPanel
-                  open={cartOpen} cart={cart} products={products} itemCount={itemCount}
-                  pending={pending} error={actionError} orderNumber={orderNumber}
-                  onQuantityChange={changeQuantity} onCheckout={checkout} onClose={closeCart}
-                />
-              </div>
+            <button className="header-cart" type="button" aria-label={`Корзина: ${dishCount(itemCount)}, ${formatPrice(cart.totalKopecks)}`} onClick={() => setCartOpen(true)}>
+              <Icon name="bag" size={18} />
+              <span className="count" aria-hidden="true">{itemCount}</span>
+              <span className="header-cart-total" aria-hidden="true">{formatPrice(cart.totalKopecks)}</span>
+            </button>
           )}
         </div>
       </header>
-      <main className="shell main-content">
+      <main className="main-content">
         <Routes>
           <Route path="/" element={loadingState ?? (
-            <MenuPage menu={menu} pending={pending} quantities={quantities} error={cartOpen ? null : actionError} onAdd={addProduct} />
+            <MenuPage
+              menu={menu} query={query} pending={pending} quantities={quantities} error={cartOpen ? null : actionError}
+              onAdd={addProduct} onQuantityChange={changeQuantity} onAsk={openChat}
+              cart={<aside className="cart-column" aria-label="Корзина"><CartPanel {...cartProps} error={cartOpen ? null : actionError} /></aside>}
+            />
           )} />
           <Route path="/orders" element={loadingState ?? (
-            <OrdersPage orders={orders} pending={pending} statusError={statusError} onStatusChange={changeOrderStatus} />
+            <OrdersPage orders={orders} products={products} pending={pending} statusError={statusError} onStatusChange={changeOrderStatus} />
           )} />
           <Route path="/chat" element={
             <ChatPage
               products={products} quantities={quantities} cartPending={!ready || pending}
-              cartError={cartOpen ? null : actionError} onAdd={addProduct}
+              cartError={cartOpen ? null : actionError} onAdd={addProduct} onQuantityChange={changeQuantity}
             />
           } />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
-    </>
+      {ready && pathname === "/" && itemCount > 0 && (
+        <button className="cart-bar" type="button" onClick={() => setCartOpen(true)}>
+          <span><Icon name="bag" size={18} />Корзина<small>{dishCount(itemCount)}</small></span>
+          <strong>{formatPrice(cart.totalKopecks)}</strong>
+        </button>
+      )}
+      {!onChatPage && (
+        <>
+          <button
+            className="chat-fab" type="button" ref={chatButton} hidden={chatOpen}
+            aria-expanded={chatOpen} aria-controls="chat-widget" onClick={openChat}
+          >
+            <span className="chat-fab-icon"><Icon name="spark" /></span>
+            <span className="chat-fab-copy">Спросить консультанта<small>Подберёт блюда по запросу</small></span>
+          </button>
+          <div
+            id="chat-widget" className="chat-widget" ref={chatWidget} hidden={!chatOpen}
+            onKeyDown={(event) => { if (event.key === "Escape") closeChat(); }}
+          >
+            {chatStarted && (
+              <ChatPage
+                variant="widget" onClose={closeChat}
+                products={products} quantities={quantities} cartPending={!ready || pending}
+                cartError={cartOpen ? null : actionError} onAdd={addProduct} onQuantityChange={changeQuantity}
+              />
+            )}
+          </div>
+        </>
+      )}
+      <CartDrawer open={cartOpen} {...cartProps} error={actionError} onClose={() => setCartOpen(false)} />
+    </div>
   );
 }

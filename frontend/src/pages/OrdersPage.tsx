@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { useState } from "react";
 import { ORDER_STATUSES } from "../../../backend/src/contracts";
-import type { Order, OrderStatus } from "../../../backend/src/contracts";
+import type { Order, OrderStatus, Product } from "../../../backend/src/contracts";
+import { dishCount } from "../cart/CartPanel";
 import { formatPrice, orderDate } from "../format";
 
 const statusLabels: Record<OrderStatus, string> = {
@@ -9,148 +9,90 @@ const statusLabels: Record<OrderStatus, string> = {
   courier_assigned: "Курьер назначен",
 };
 
-interface StatusPickerProps {
-  order: Order;
-  pending: boolean;
-  onChange: (orderId: number, status: OrderStatus) => void;
-}
-
-function StatusPicker({ order, pending, onChange }: StatusPickerProps) {
-  const listId = useId();
-  const label = `Демо-статус заказа №${order.id}`;
-  const picker = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState<OrderStatus | null>(null);
-  const open = active !== null;
-
-  useEffect(() => {
-    if (!open) return;
-    function dismissOutside(event: PointerEvent) {
-      if (event.target instanceof Node && !picker.current?.contains(event.target)) setActive(null);
-    }
-    document.addEventListener("pointerdown", dismissOutside);
-    return () => document.removeEventListener("pointerdown", dismissOutside);
-  }, [open]);
-
-  function select(status: OrderStatus) {
-    setActive(null);
-    if (!pending && status !== order.status) onChange(order.id, status);
-  }
-
-  function handleKey(event: KeyboardEvent<HTMLButtonElement>) {
-    if (pending) return;
-    switch (event.key) {
-      case "ArrowDown":
-      case "ArrowUp": {
-        event.preventDefault();
-        const step = event.key === "ArrowDown" ? 1 : -1;
-        const index = ORDER_STATUSES.indexOf(active ?? order.status);
-        const next = Math.max(0, Math.min(ORDER_STATUSES.length - 1, index + step));
-        setActive(open ? ORDER_STATUSES[next] : order.status);
-        break;
-      }
-      case "Home":
-      case "End":
-        if (!open) return;
-        event.preventDefault();
-        setActive(event.key === "Home" ? ORDER_STATUSES[0] : ORDER_STATUSES[ORDER_STATUSES.length - 1]);
-        break;
-      case "Enter":
-      case " ":
-        event.preventDefault();
-        if (active) select(active);
-        else setActive(order.status);
-        break;
-      case "Escape":
-        if (!open) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setActive(null);
-        break;
-    }
-  }
-
-  return (
-    <div className="order-status-editor">
-      <span>Демо-статус</span>
-      <div className="order-status-picker" ref={picker}>
-        <button
-          type="button"
-          className="order-status-trigger"
-          role="combobox"
-          aria-label={label}
-          aria-expanded={open}
-          aria-controls={open ? listId : undefined}
-          aria-activedescendant={active ? `${listId}-${active}` : undefined}
-          aria-disabled={pending || undefined}
-          onBlur={() => setActive(null)}
-          onClick={() => { if (!pending) setActive(open ? null : order.status); }}
-          onKeyDown={handleKey}
-        >
-          {statusLabels[order.status]}
-          <span className="order-status-caret" aria-hidden="true" />
-        </button>
-        {open && (
-          <div className="order-status-options" role="listbox" id={listId} aria-label={label}>
-            {ORDER_STATUSES.map((status) => (
-              <div
-                key={status}
-                id={`${listId}-${status}`}
-                className="order-status-option"
-                role="option"
-                aria-selected={status === order.status}
-                data-active={status === active}
-                onPointerEnter={() => setActive(status)}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => select(status)}
-              >
-                {statusLabels[status]}
-                {status === order.status && <span className="order-status-check" aria-hidden="true" />}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+const steps = ["Оформлен", statusLabels.accepted, statusLabels.courier_assigned];
+const reachedSteps: Record<OrderStatus, number> = { accepted: 2, courier_assigned: 3 };
 
 interface OrdersPageProps {
   orders: Order[];
+  products: Map<string, Product>;
   pending: boolean;
   statusError: { orderId: number; message: string } | null;
   onStatusChange: (orderId: number, status: OrderStatus) => void;
 }
 
-export function OrdersPage({ orders, pending, statusError, onStatusChange }: OrdersPageProps) {
+export function OrdersPage({ orders, products, pending, statusError, onStatusChange }: OrdersPageProps) {
+  const [openId, setOpenId] = useState<number | null>(orders[0]?.id ?? null);
+
   return (
-    <section id="orders" className="orders" aria-labelledby="order-title">
-      <h1 id="order-title" className="section-title">Мои заказы</h1>
+    <section className="orders" aria-labelledby="order-title">
+      <h1 id="order-title" className="page-title">Мои заказы</h1>
       {orders.length === 0 && <p className="empty-text">Здесь появятся оформленные заказы.</p>}
-      {orders.map((order) => (
-        <details className="order" key={order.id}>
-          <summary>
-            <div className="order-info">
-              <strong>Заказ №{order.id}</strong>
-              <time dateTime={order.createdAt}>{orderDate.format(new Date(order.createdAt))}</time>
+      {orders.map((order) => {
+        const open = openId === order.id;
+        const count = order.items.reduce((sum, item) => sum + item.quantity, 0);
+        const detailsId = `order-${order.id}-details`;
+        return (
+          <article className="order-card" key={order.id} aria-labelledby={`order-${order.id}-title`}>
+            <div className="order-head">
+              <h2 id={`order-${order.id}-title`}>Заказ №{order.id}</h2>
+              <span className="order-meta">
+                <time dateTime={order.createdAt}>{orderDate.format(new Date(order.createdAt))}</time> · {dishCount(count)}
+              </span>
+              <span className={`status-badge ${order.status}`} aria-live="polite">{statusLabels[order.status]}</span>
             </div>
-            <span className={`order-status ${order.status}`} aria-live="polite">{statusLabels[order.status]}</span>
-            <strong className="order-total">{formatPrice(order.totalKopecks)}</strong>
-            <span className="order-chevron" aria-hidden="true"></span>
-          </summary>
-          <ul>
-            {order.items.map((item) => (
-              <li key={item.productId}>
-                <span>{item.name} × {item.quantity}</span>
-                <strong>{formatPrice(item.lineTotalKopecks)}</strong>
-              </li>
-            ))}
-          </ul>
-          <div className="order-controls">
-            <StatusPicker order={order} pending={pending} onChange={onStatusChange} />
-            {statusError?.orderId === order.id && <p className="action-error" role="alert">{statusError.message}</p>}
-          </div>
-        </details>
-      ))}
+            <ol className="order-steps" aria-label="Ход заказа">
+              {steps.map((step, index) => (
+                <li key={step} data-done={index < reachedSteps[order.status]}>
+                  {step}{index < reachedSteps[order.status] && <span className="sr-only"> — пройдено</span>}
+                </li>
+              ))}
+            </ol>
+            <div className="order-bottom">
+              <div className="order-thumbs" aria-hidden="true">
+                {order.items.slice(0, 5).map((item) => {
+                  const imageUrl = products.get(item.productId)?.imageUrl;
+                  return <span key={item.productId}>{imageUrl && <img src={imageUrl} alt="" loading="lazy" />}</span>;
+                })}
+                {order.items.length > 5 && <span className="order-more">+{order.items.length - 5}</span>}
+              </div>
+              <strong className="order-total">{formatPrice(order.totalKopecks)}</strong>
+              <button
+                className="secondary-button order-toggle" type="button" aria-expanded={open} aria-controls={detailsId}
+                onClick={() => setOpenId(open ? null : order.id)}
+              >
+                {open ? "Скрыть состав" : "Состав"}<span className="chevron" aria-hidden="true" />
+              </button>
+            </div>
+            {open && (
+              <div className="order-details" id={detailsId}>
+                <ul>
+                  {order.items.map((item) => (
+                    <li key={item.productId}>
+                      <span>{item.name} <em>× {item.quantity}</em></span>
+                      <strong>{formatPrice(item.lineTotalKopecks)}</strong>
+                    </li>
+                  ))}
+                </ul>
+                <fieldset className="status-switch" disabled={pending}>
+                  <legend>Демо-статус</legend>
+                  <div>
+                    {ORDER_STATUSES.map((status) => (
+                      <label key={status}>
+                        <input
+                          type="radio" name={`order-${order.id}-status`} value={status} checked={order.status === status}
+                          onChange={() => onStatusChange(order.id, status)}
+                        />
+                        <span>{statusLabels[status]}</span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                {statusError?.orderId === order.id && <p className="action-error" role="alert">{statusError.message}</p>}
+              </div>
+            )}
+          </article>
+        );
+      })}
     </section>
   );
 }
