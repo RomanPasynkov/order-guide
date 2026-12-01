@@ -136,6 +136,53 @@ const groundingDialogs: Step[][] = [
     fail(!/часто готовят на одной поверхности|в кунжутной панировке/iu.test(reply.text), "добавил неподтверждённые сведения о приготовлении")) }],
 ];
 
+const cheeseHistory: ChatMessage[] = [
+  { role: "user", content: "есть что-нибудь с сыром" },
+  {
+    role: "assistant", content: "Вот блюда с сыром: пицца «Сырная», пицца «Сырный цыплёнок» и набор «Трио».",
+    productIds: ["b3c01a349bce6b5112636b6d", "0802ebbb850ecc197fe2bb0b", "d578d10db481b1fa40dae3a0"],
+  },
+];
+
+const cheese = /сыр|моцарелл|пармезан|чеддер/iu;
+
+const checkExclusion = (excluded: RegExp, category?: string) => ({ text, cards, tools }: Reply) => {
+  const queries = tools.flatMap(({ name, args }) => {
+    if (name !== "search_menu") return [];
+    const { category, query } = args as { category?: string; query?: string };
+    return [category ?? query ?? ""];
+  });
+  return first(
+    fail(queries.length > 0, "не искал новые варианты"),
+    fail(tools.every(({ name }) => name === "search_menu"), "использовал посторонний источник для подбора"),
+    fail(queries.every((query) => !excluded.test(query)), "передал исключённый ингредиент в смысловой поиск"),
+    fail(cards.length > 0, "не показал варианты"),
+    every(cards, ({ facts }) => !!facts.details && !excluded.test(facts.details), "в составе показанного блюда есть исключённый ингредиент или состав отсутствует"),
+    ...(category ? [every(cards, (card) => card.category === category, "нарушена категория запроса")] : []),
+    fail(!/во вс[её]м меню[^.!?]*нет|в меню нет (?:ни одного |подходящих )?блюд/iu.test(text), "сделал отрицательный вывод обо всём меню"),
+    fail(/не (?:указан|перечислен|значится|упоминается)|не наш[её]л[^.!?]*в составе|в (?:описании|составе)[^.!?]*нет/iu.test(text), "не ограничил вывод указанным составом"),
+  );
+};
+
+const scopeDialogs: Step[][] = [
+  [{ question: "а из этих что-нибудь без сыра?", check: ({ text, cards, tools }) => first(
+    fail(tools.length === 0, "искал вне явно указанной подборки"),
+    fail(cards.length === 0, "показал новую карточку"),
+    fail(/среди|показанн|подборк|этих/iu.test(text), "не указал, по какой подборке ответил"),
+    fail(!/сыра нет только|сыр[а]?[^.!?]{0,35}не (?:указан|перечислен|значится)/iu.test(text), "пропустил указанный в подборке сыр")) },
+    { question: "нет, я в принципе говорю, есть ли в меню блюда без сыра", check: checkExclusion(cheese) }],
+  [{ question: "а без сыра что", check: checkExclusion(cheese) }],
+];
+
+const exclusionDialogs: Step[][] = [
+  [{ question: "Хочу что-нибудь без сыра, покажи пару блюд.", check: checkExclusion(cheese) }],
+  [{ question: "Подскажи горячее без лука. Какие есть варианты?", check: checkExclusion(/лук/iu, "Горячие блюда") }],
+  [{ question: "Покажи пиццу без курицы.", check: checkExclusion(/куриц|курин/iu, "Пицца") }],
+  [{ question: "Покажи горячее с курицей до 550 рублей, только без пиццы.", check: (reply) => first(
+    fail(reply.tools.some(({ name }) => name === "search_menu") && reply.cards.length > 0, "нет поиска или карточек"),
+    every(reply.cards, (card) => card.category === "Горячие блюда" && card.priceKopecks <= 55_000 && has(card, "Курица", false), "карточка не подходит по категории, составу или бюджету")) }],
+];
+
 function median(values: number[]) {
   const sorted = [...values].sort((left, right) => left - right);
   const middle = (sorted.length - 1) / 2;
@@ -144,7 +191,9 @@ function median(values: number[]) {
 
 const runsArgument = process.argv.indexOf("--runs");
 const runs = runsArgument > 0 ? Number(process.argv[runsArgument + 1]) : 1;
-const selectedDialogs = process.argv.includes("--grounding") ? groundingDialogs : dialogs;
+const scopeMode = process.argv.includes("--scope");
+const selectedDialogs = scopeMode ? scopeDialogs : process.argv.includes("--exclusions") ? exclusionDialogs
+  : process.argv.includes("--grounding") ? groundingDialogs : dialogs;
 const env = readProjectEnvironment();
 const shop = openProjectShop(env);
 const retriever = createRetriever(openKnowledgeStore(shop.db), shop.databasePath, env);
@@ -157,7 +206,7 @@ try {
 
   for (let run = 1; run <= runs; run++) {
     for (const dialog of selectedDialogs) {
-      const messages: ChatMessage[] = [];
+      const messages: ChatMessage[] = scopeMode ? [...cheeseHistory] : [];
       for (const { question, check } of dialog) {
         messages.push({ role: "user", content: question });
         const started = performance.now();

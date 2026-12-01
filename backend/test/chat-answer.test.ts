@@ -154,10 +154,35 @@ test("the consultant supplies the search query and chooses from unfiltered catal
   assert.equal(calls[0].toolChoice, "required");
   assert.deepEqual(retriever.queries, ["горячее с курицей"]);
   const searchSchema = calls[0].tools.find(({ function: { name } }) => name === "search_menu")?.function.parameters;
-  assert.deepEqual(Object.keys((searchSchema as { properties: object }).properties), ["query"]);
+  assert.deepEqual(Object.keys((searchSchema as { properties: object }).properties), ["category", "query"]);
+  assert.deepEqual((searchSchema as { oneOf: object[] }).oneOf, [{ required: ["query"] }, { required: ["category"] }]);
   const answerSchema = JSON.stringify(calls[1].tools.find(({ function: { name } }) => name === "answer"));
   assert.ok(answerSchema.includes('"enum":["pizza","carbonara","schnitzel","teriyaki","nuggets"]'));
   assert.ok(String(calls[0].messages[0].content).includes("Горячие блюда (4 поз., 430–510 ₽)"));
+});
+
+test("a menu search by category leaves composition checks to the model", async () => {
+  const retriever = fakeRetriever();
+  const { model } = scriptedModel([
+    () => toolCall("search_menu", { category: "Другое" }),
+    ({ messages }) => {
+      assert.match(JSON.parse(messages.at(-1)!.content).error, /из списка категорий/u);
+      return toolCall("search_menu", { query: "горячее без лука", category: "Горячие блюда" });
+    },
+    ({ messages }) => {
+      assert.match(JSON.parse(messages.at(-1)!.content).error, /либо category, либо query/u);
+      return toolCall("search_menu", { category: "Горячие блюда" });
+    },
+    ({ messages }) => {
+      const result = JSON.parse(messages.at(-1)!.content);
+      assert.match(result.found.find(({ id }: { id: string }) => id === "carbonara").composition, /лук/u);
+      return toolCall("answer", { blocks: [{ type: "products", ids: ["schnitzel"] }] });
+    },
+  ]);
+  const { trace, reply } = await consult(model, user("Горячее без лука"), context(retriever));
+  assert.deepEqual(retriever.queries, ["Горячие блюда"]);
+  assert.deepEqual(trace.tools[0].args, { category: "Горячие блюда" });
+  assert.ok(reply?.blocks.some((block) => block.type === "products" && block.products[0].id === "schnitzel"));
 });
 
 test("after three searches the consultant must answer", async () => {
