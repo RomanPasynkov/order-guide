@@ -129,3 +129,16 @@ test("an exact list counts all eligible catalog positions before applying the pa
   assert.deepEqual(store.listMenu(filters, 0), { items: [], totalMatches: 9 });
   assert.deepEqual(store.listMenu({ ...filters, maxPriceKopecks: 0 }, 5), { items: [], totalMatches: 0 });
 });
+
+test("named alternatives match whole words before the result is counted or limited", (t) => {
+  const shop = openProjectShop({ ORDER_GUIDE_DB: ":memory:" });
+  t.after(() => shop.close());
+  const store = openKnowledgeStore(shop.db);
+  const mors = store.listMenu({ nameTerms: ["компот", "морс"] }, 1);
+  assert.equal(mors.totalMatches, 2);
+  assert.equal(mors.items[0].category, "Напитки");
+  const priced = store.listMenu({ nameTerms: ["кола", "морс"], maxPriceKopecks: 20_000, sortByPrice: true }, 4);
+  assert.equal(priced.totalMatches, 4);
+  assert.deepEqual(priced.items.map(({ priceKopecks }) => priceKopecks), [11_000, 11_000, 14_000, 19_000]);
+  assert.deepEqual(store.listMenu({ nameTerms: ["Клюквенный морс", "морс"] }, 1).items.map(({ name }) => name), ["Клюквенный морс"]);
+});

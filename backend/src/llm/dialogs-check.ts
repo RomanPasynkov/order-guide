@@ -207,12 +207,23 @@ const recommendationDialogs: Step[][] = [
 
 const drinkList = (shown: number, total: number, budget?: number) => ({ cards, tools, text, shownIds }: Reply) => first(
   fail(tools.length === 1 && tools[0].name === "list_menu" && tools[0].totalMatches === total, "ожидался точный список с подсчётом"),
-  fail(cards.length === shown && text.includes(String(total)), "неверное число карточек или совпадений"),
+  fail(cards.length === shown && (shownIds.size ? !/оставш|остальн/iu.test(text) : text.includes(String(total))),
+    "неверное число карточек или технический текст в ответе на уточнение"),
   every(cards, ({ category, priceKopecks }) => category === "Напитки" && (budget === undefined || priceKopecks <= budget), "карточка вне условий"),
-  every(cards, ({ id }) => !shownIds.has(id), "повтор карточки на следующей странице"),
+  every(cards, ({ id }) => !shownIds.has(id), "повтор уже показанной карточки"),
 );
 
 const catalogListDialogs: Step[][] = [
+  [{ question: "Есть какой-нибудь компот или морс?", check: ({ cards, tools, text }) => first(
+    fail(tools.length === 1 && tools[0].name === "list_menu" && tools[0].totalMatches === 2, "нужно искать названные альтернативы вместе"),
+    fail(cards.length === 2 && cards.every(({ name }) => /морс/iu.test(name)), "показана позиция вне запрошенных видов"),
+    fail(/компот/iu.test(text) && /нет|не наш[её]л/iu.test(text), "не указано, что для компота совпадений нет"),
+  ) }],
+  [{ question: "Какие есть кальцоне или жульен до 700 ₽?", check: ({ cards, tools }) => first(
+    fail(tools.length === 1 && tools[0].name === "list_menu", "ожидался один поиск альтернатив с общим бюджетом"),
+    fail(cards.length === 2 && cards.every(({ name, priceKopecks }) => /^(кальцоне|жульен)$/iu.test(name) && priceKopecks <= 70_000),
+      "названные альтернативы потерялись или показан другой товар"),
+  ) }],
   [
     { question: "а попить есть что-то? желательно до 200р", check: (reply) => first(
       drinkList(9, 9, 20_000)(reply),

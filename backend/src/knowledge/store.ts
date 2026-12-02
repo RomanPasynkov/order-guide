@@ -14,6 +14,7 @@ export interface SearchLimits {
 export interface MenuFilters {
   exactQuery?: string;
   categories?: string[];
+  nameTerms?: string[];
   maxPriceKopecks?: number;
   belowPriceKopecks?: number;
   sortByPrice?: boolean;
@@ -171,9 +172,13 @@ function initializeSearchTables(db: DatabaseSync) {
   });
 }
 
+const nameMatch = `coalesce((SELECT max(order_guide_name_match(p.name, term.value))
+  FROM json_each(o.filters, '$.nameTerms') term), 0)`;
+
 const menuConditions = `
   (NOT EXISTS (SELECT 1 FROM json_each(o.filters, '$.categories'))
    OR p.category IN (SELECT value FROM json_each(o.filters, '$.categories')))
+  AND (NOT EXISTS (SELECT 1 FROM json_each(o.filters, '$.nameTerms')) OR ${nameMatch} > 0)
   AND (json_extract(o.filters, '$.maxPriceKopecks') IS NULL
        OR p.price_kopecks <= json_extract(o.filters, '$.maxPriceKopecks'))
   AND (json_extract(o.filters, '$.belowPriceKopecks') IS NULL
@@ -201,6 +206,14 @@ const menuConditions = `
 
 function registerSqlNormalization(db: DatabaseSync) {
   db.function("order_guide_normalize", { deterministic: true }, (value) => normalize(String(value ?? "")));
+  const nameWords = (value: unknown) => normalize(String(value ?? "")).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  db.function("order_guide_name_match", { deterministic: true }, (value, term) => {
+    const name = nameWords(value);
+    const phrase = nameWords(term);
+    if (!phrase) return 0;
+    if (name === phrase) return 2;
+    return Number(` ${name} `.includes(` ${phrase} `));
+  });
 }
 
 export function prepareSqlSearch(db: DatabaseSync) {
@@ -291,7 +304,8 @@ export function openKnowledgeStore(db: DatabaseSync) {
            count(*) OVER () AS totalMatches
     FROM products p CROSS JOIN options o LEFT JOIN product_facts f ON f.product_id = p.id
     WHERE ${menuConditions}
-    ORDER BY CASE WHEN json_extract(o.filters, '$.sortByPrice') THEN p.price_kopecks ELSE 0 END, p.id
+    ORDER BY CASE WHEN json_extract(o.filters, '$.sortByPrice') THEN p.price_kopecks ELSE 0 END,
+      ${nameMatch} DESC, p.id
     LIMIT ?
   `);
   const readProducts = db.prepare(`
