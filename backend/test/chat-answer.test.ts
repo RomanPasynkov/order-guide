@@ -233,18 +233,68 @@ test("a follow-up picks one card per category only from the latest selection", a
   assert.equal(trace.modelCalls, 1);
 });
 
-test("a visible ingredient exclusion only describes what is listed in the catalog", async () => {
+test("ingredient exclusions filter the search and the model writes the recommendation", async () => {
   const retriever = fakeRetriever();
-  retriever.menu = async (_query, filters) => {
+  retriever.menu = async (query, filters) => {
+    assert.equal(query, "горячее с рисом");
     assert.deepEqual(filters?.excludeIngredients, ["лук"]);
     return [nuggets];
   };
+  retriever.listMenu = (filters) => {
+    assert.deepEqual(filters.excludeIngredients, ["лук"]);
+    return { items: [nuggets], totalMatches: 1 };
+  };
+  for (const tool of ["search_menu", "list_menu"]) {
+    const recommendation = "Я бы предложил куриные наггетсы с кетчупом. В описании состава лук не указан.";
+    const { model } = scriptedModel([() => toolCall(tool, { query: "горячее без лука с рисом", categories: ["Горячие блюда"], excludeIngredients: ["лук"], showCards: true })],
+      async (messages) => {
+        assert.deepEqual(JSON.parse(messages[1].content).exclusions, ["лук"]);
+        return { text: recommendation };
+      });
+    const { reply } = await consult(model, user("Посоветуйте горячее без лука."), context(retriever));
+    assert.deepEqual(reply?.blocks[0], { type: "text", text: recommendation });
+    const productBlock = reply?.blocks.find(({ type }) => type === "products");
+    assert.deepEqual(productBlock?.products.map(({ id }) => id), ["nuggets"]);
+  }
+});
+
+test("a model claim of complete ingredient absence is revised before displaying the text", async () => {
+  const retriever = fakeRetriever();
+  retriever.menu = async () => [nuggets];
+  const safe = "Попробуйте наггетсы с кетчупом. В описании блюда лук не указан.";
   const { model } = scriptedModel([() => toolCall("search_menu", { categories: ["Горячие блюда"], excludeIngredients: ["лук"], showCards: true })],
-    async () => assert.fail("The exclusion notice must keep the catalog qualification"));
-  const { reply } = await consult(model, user("Посоветуйте горячее без лука."), context(retriever));
-  assert.deepEqual(reply?.blocks[0], { type: "text", text: "В описании состава этих блюд не указаны ингредиенты, которые вы просили исключить." });
-  const productBlock = reply?.blocks.find(({ type }) => type === "products");
-  assert.deepEqual(productBlock?.products.map(({ id }) => id), ["nuggets"]);
+    async (messages, _signal, options) => {
+      assert.equal(options?.onTextDelta, undefined);
+      return { text: Object.hasOwn(JSON.parse(messages[1].content), "question") ? "Эти наггетсы не содержат лука." : safe };
+    });
+  const { reply, trace } = await consult(model, user("Посоветуйте горячее без лука."), context(retriever), undefined, undefined,
+    () => assert.fail("Unchecked text must not appear in the chat"));
+  assert.equal(trace.modelCalls, 3);
+  assert.deepEqual(reply?.blocks[0], { type: "text", text: safe });
+});
+
+test("a new dish keeps an explicit dietary restriction but drops a filter from a separate prior dish", async () => {
+  for (const [previous, exclusions] of [
+    ["Подберите пиццу без курицы.", []],
+    ["Я не ем курицу. Посоветуйте пиццу.", ["Курица"]],
+  ] as const) {
+    const retriever = fakeRetriever();
+    retriever.menu = async (query, filters) => {
+      assert.equal(query, "горячее");
+      assert.deepEqual(filters?.excludeGroups, [...exclusions]);
+      return exclusions.length ? [carbonara] : [nuggets];
+    };
+    const { model } = scriptedModel([() => toolCall("search_menu", {
+      query: "горячее без курицы", categories: ["Горячие блюда"], excludeGroups: ["Курица"], showCards: true,
+    })], async () => ({ text: "Вот что можно предложить на второе." }));
+    const { reply } = await consult(model, [
+      { role: "user", content: previous },
+      { role: "assistant", content: "Подойдёт Кальцоне." },
+      { role: "user", content: "А на второе посоветуйте отдельное горячее блюдо." },
+    ], context(retriever));
+    const cards = reply?.blocks.find(({ type }) => type === "products");
+    assert.deepEqual(cards?.products.map(({ id }) => id), exclusions.length ? ["carbonara"] : ["nuggets"]);
+  }
 });
 
 test("one selected search publishes ranked cards before the text call", async () => {

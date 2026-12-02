@@ -143,6 +143,7 @@ const cheeseHistory: ChatMessage[] = [
 ];
 
 const cheese = /сыр|моцарелл|пармезан|чеддер/iu;
+const chicken = /куриц|курин/iu;
 
 const checkExclusion = (excluded: RegExp, category?: string) => ({ text, cards, tools }: Reply) => {
   const lookups = tools.filter(isMenuLookup);
@@ -155,7 +156,9 @@ const checkExclusion = (excluded: RegExp, category?: string) => ({ text, cards, 
     every(cards, ({ facts }) => !!facts.details && !excluded.test(facts.details), "в составе показанного блюда есть исключённый ингредиент или состав отсутствует"),
     ...(category ? [every(cards, (card) => card.category === category, "нарушена категория запроса")] : []),
     fail(!/во вс[её]м меню[^.!?]*нет|в меню нет (?:ни одного |подходящих )?блюд/iu.test(text), "сделал отрицательный вывод обо всём меню"),
-    fail(/не (?:указан|перечислен|значится|упоминается)|не наш[её]л[^.!?]*в составе|в (?:описании|составе)[^.!?]*нет/iu.test(text), "не ограничил вывод указанным составом"),
+    fail(!/(?:^|[^\p{L}])(?:без|нет|не содерж\p{L}*|никакого|отсутствует)(?!\p{L})/iu.test(text), "пообещал отсутствие ингредиента в полном рецепте"),
+    fail(/не (?:указан|перечислен|значится|упоминается)/iu.test(text)
+      || cards.some(({ name }) => text.toLowerCase().includes(name.toLowerCase())), "нет конкретной рекомендации или пояснения по составу"),
   );
 };
 
@@ -172,7 +175,22 @@ const scopeDialogs: Step[][] = [
 const exclusionDialogs: Step[][] = [
   [{ question: "Хочу что-нибудь без сыра, покажи пару блюд.", check: checkExclusion(cheese) }],
   [{ question: "Подскажи горячее без лука. Какие есть варианты?", check: checkExclusion(/лук/iu, "Горячие блюда") }],
-  [{ question: "Покажи пиццу без курицы.", check: checkExclusion(/куриц|курин/iu, "Пицца") }],
+  [
+    { question: "Покажи пиццу без курицы.", check: checkExclusion(chicken, "Пицца") },
+    { question: "А какую ещё пиццу предложите?", check: checkExclusion(chicken, "Пицца") },
+    { question: "Хорошо, ещё я хочу что-то отдельное горячее на второе взять, что можешь предложить?", check: ({ text, cards, tools }) => first(
+      fail(cards.length > 0 && cards.every(({ category }) => category === "Горячие блюда"), "нет отдельной подборки горячего"),
+      fail(tools.filter(isMenuLookup).every(({ args }) => {
+        const { excludeGroups, excludeIngredients } = args as { excludeGroups?: string[]; excludeIngredients?: string[] };
+        return !excludeGroups?.length && !excludeIngredients?.length;
+      }), "перенёс исключение с пиццы на горячее"),
+      fail(!/не (?:указан|перечислен)[^.!?]*куриц|куриц[^.!?]*не (?:указан|перечислен)|без курицы/iu.test(text), "упомянул прошлое исключение в рекомендации"),
+    ) },
+  ],
+  [
+    { question: "Я не ем курицу. Посоветуйте пиццу.", check: checkExclusion(chicken, "Пицца") },
+    { question: "А на второе посоветуйте отдельное горячее блюдо.", check: checkExclusion(chicken, "Горячие блюда") },
+  ],
   [{ question: "Покажи горячее с курицей до 550 рублей, только без пиццы.", check: (reply) => first(
     fail(reply.tools.some(isMenuLookup) && reply.cards.length > 0, "нет поиска или карточек"),
     every(reply.cards, (card) => card.category === "Горячие блюда" && card.priceKopecks <= 55_000 && has(card, "Курица", false), "карточка не подходит по категории, составу или бюджету")) }],
