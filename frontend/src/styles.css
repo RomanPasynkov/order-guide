@@ -264,6 +264,9 @@ a { color: inherit; }
 }
 .product-photo {
   display: grid;
+  position: relative;
+  flex: none;
+  width: 100%;
   aspect-ratio: 1.45;
   place-items: center;
   overflow: clip;
@@ -271,6 +274,9 @@ a { color: inherit; }
   background: radial-gradient(ellipse at 50% 62%, #34302b, #211e1b 72%);
 }
 .product-photo img {
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 92%;
   height: 92%;
   object-fit: contain;

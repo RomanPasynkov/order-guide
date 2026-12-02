@@ -1,8 +1,11 @@
+import { readProjectEnvironment } from "../local-environment.ts";
 import { dimensions, dot, loadEmbedder, modelName } from "./model.ts";
 
 try {
-  console.log(`Загрузка ${modelName} (CPU, q8)…`);
-  const embedder = await loadEmbedder(process.argv.includes("--offline"));
+  const offline = process.argv.includes("--offline");
+  const remoteUrl = offline ? null : readProjectEnvironment().ORDER_GUIDE_EMBEDDINGS_URL?.trim();
+  console.log(remoteUrl ? "Проверка удалённого сервиса эмбеддингов…" : `Загрузка ${modelName} (CPU, q8)…`);
+  const embedder = await loadEmbedder(offline, remoteUrl);
 
   try {
     const [query] = await embedder.encode("query", ["Я указал старый адрес в заказе. Что делать?"]);

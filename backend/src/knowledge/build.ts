@@ -54,7 +54,7 @@ async function build() {
 
     const groups = [rules, ingredients, products];
     const entries = groups.flat();
-    console.log(`Построение ${entries.length} эмбеддингов из локального кэша модели…`);
+    console.log(`Построение ${entries.length} эмбеддингов для индекса каталога…`);
     const embedder = await loadEmbedder();
     try {
       const vectors: Float32Array[] = [];

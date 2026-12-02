@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readProjectEnvironment } from "../local-environment.ts";
 
 export const modelName = "Xenova/multilingual-e5-small";
 export const dimensions = 384;
@@ -13,7 +14,46 @@ export function dot(left: Float32Array, right: Float32Array): number {
   return left.reduce((sum, value, index) => sum + value * right[index], 0);
 }
 
-export async function loadEmbedder(offline = true) {
+export function openRemoteEmbedder(endpoint: string) {
+  const url = new URL(endpoint);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("ORDER_GUIDE_EMBEDDINGS_URL должен быть HTTP(S)-адресом сервиса эмбеддингов.");
+  }
+
+  return {
+    async encode(_kind: "query" | "passage", texts: string[]): Promise<Float32Array[]> {
+      if (!texts.length) return [];
+      // The GX10 embedding service applies the restaurant retrieval instruction.
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ texts }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!response.ok) throw new Error(`Сервис эмбеддингов вернул HTTP ${response.status}.`);
+      const body: { embeddings?: unknown[] } = await response.json();
+      if (!Array.isArray(body?.embeddings) || body.embeddings.length !== texts.length) {
+        throw new Error("Сервис эмбеддингов вернул неверное число векторов.");
+      }
+      return body.embeddings.map((values) => {
+        if (!Array.isArray(values) || values.length < dimensions || !values.every(Number.isFinite)) {
+          throw new Error(`Сервис эмбеддингов должен вернуть не менее ${dimensions} конечных чисел на запрос.`);
+        }
+        const vector = Float32Array.from(values.slice(0, dimensions));
+        const length = Math.sqrt(dot(vector, vector));
+        if (!Number.isFinite(length) || length === 0) throw new Error("Некорректная норма эмбеддинга.");
+        return vector.map((value) => value / length);
+      });
+    },
+    dispose: async () => {},
+  };
+}
+
+export async function loadEmbedder(
+  offline = true,
+  remoteUrl: string | null | undefined = readProjectEnvironment().ORDER_GUIDE_EMBEDDINGS_URL,
+) {
+  if (remoteUrl?.trim()) return openRemoteEmbedder(remoteUrl.trim());
   const useCache = requiredFiles.every((name) => existsSync(join(cachedModel, name)));
   if (offline && !useCache) {
     throw new Error("Кэш модели неполный. Сначала выполните npm run embeddings:check с доступом к сети.");
