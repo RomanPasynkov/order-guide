@@ -38,7 +38,7 @@ export function App() {
   }, [pathname]);
 
   useEffect(() => {
-    if (chatOpen) chatWidget.current?.querySelector("textarea")?.focus();
+    if (chatOpen) chatWidget.current?.querySelector("textarea")?.focus({ preventScroll: true });
   }, [chatOpen]);
 
   useEffect(() => {
@@ -62,7 +62,7 @@ export function App() {
 
   function closeChat() {
     setChatOpen(false);
-    chatButton.current?.focus();
+    chatButton.current?.focus({ preventScroll: true });
   }
 
   function search(value: string) {

@@ -3,7 +3,7 @@ import {
   CHAT_HISTORY_TURNS,
   CHAT_INPUT_LIMIT,
   CHAT_REPLY_CONTEXT_LIMIT,
-  MAX_CHAT_PRODUCTS,
+  MAX_CHAT_HISTORY_PRODUCTS,
 } from "../contracts.ts";
 import type { ChatEvent, ChatMessage } from "../contracts.ts";
 import type { LanguageModel } from "./chat-completions.ts";
@@ -37,7 +37,7 @@ export function registerChatRoute(
                 content: { type: "string", minLength: 1, maxLength: CHAT_REPLY_CONTEXT_LIMIT },
                 productIds: {
                   type: "array",
-                  maxItems: MAX_CHAT_PRODUCTS,
+                  maxItems: MAX_CHAT_HISTORY_PRODUCTS,
                   items: { type: "string", minLength: 1, maxLength: 100 },
                 },
               },

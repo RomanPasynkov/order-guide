@@ -94,18 +94,11 @@ const dialogs: Step[][] = [
 
 const missing = /не указан|нет (?:данных|сведений|информации)|(?:данных|сведений|информации)[^.!?]{0,60}нет|не могу подтвердить|не уточняется|не описан|не прописан|не сказано|подтвердить[^.!?]{0,60}не могу/iu;
 const groundingDialogs: Step[][] = [
-  [{ question: "Покажи шницель и скажи, спишутся ли деньги, если оформить заказ.", check: ({ text, cards, tools }) => {
-    const menu = tools.find(({ name }) => name === "search_menu");
-    const rules = tools.find(({ name }) => name === "search_rules");
-    return first(fail(tools.length === 1 && (!!menu || !!rules), "не выбрал ровно один источник"),
-      menu ? first(
-        fail(cards.some(({ name }) => name === "Шницель"), "нет карточки шницеля"),
-        fail(missing.test(text), "сообщил о списании без проверки правил"),
-      ) : first(
-        fail(!cards.length, "к правилу добавились карточки"),
-        fail(/не\s+спи[сш]|без списания/iu.test(text), "не объяснил демо-оплату"),
-      ));
-  } }],
+  [{ question: "Покажи шницель и скажи, спишутся ли деньги, если оформить заказ.", check: ({ text, cards, tools }) => first(
+    fail(tools.length === 2 && tools.some(isMenuLookup) && tools.some(({ name }) => name === "search_rules"), "не проверил каталог и правило"),
+    fail(cards.some(({ name }) => name === "Шницель"), "нет карточки шницеля"),
+    fail(/не\s+спи[сш]|без списания/iu.test(text), "не объяснил демо-оплату"),
+  ) }],
   [{ question: "Можно ли применить промокод?", check: ({ text, cards, tools }) => first(
     fail(/промокод/iu.test(text) && /нет|не (?:предусмотр|доступ|поддерж|примен|работает)|нельзя/iu.test(text), "нет ответа о промокодах"),
     fail(tools.length > 0 && tools.every(({ name }) => name === "search_rules"), "искал промокод вне правил"),
@@ -242,16 +235,103 @@ const catalogListDialogs: Step[][] = [
   ],
 ];
 
+const lunch = ({ cards, tools, shownIds }: Reply) => first(
+  fail(tools.length === 3 && tools.every(isMenuLookup), "ожидались три самостоятельных поиска по меню"),
+  fail(cards.length === 3, "в комплекте должно быть три карточки"),
+  fail(cards.some(({ name, category }) => category === "Супы и салаты" && /суп/iu.test(name)), "нет супа"),
+  fail(cards.some(({ category }) => category === "Горячие блюда"), "нет отдельной карточки горячего"),
+  fail(cards.some(({ category }) => category === "Напитки"), "нет напитка"),
+  every(cards, ({ id }) => !shownIds.has(id), "повторилась позиция из предыдущего комплекта"),
+);
+
+const multiSearchDialogs: Step[][] = [
+  [
+    { question: "Собери полный комплект обеда из разных блюд — первое, второе и попить.", check: lunch },
+    { question: "Составь ещё какой-нибудь обед из первого, второго и попить.", check: lunch },
+  ],
+  [{
+    question: "Покажи два горячих блюда с курицей до 550 ₽, один напиток до 200 ₽ и скажи, спишутся ли деньги при оформлении заказа.",
+    check: ({ text, cards, tools }) => first(
+      fail(tools.length === 3 && tools.filter(isMenuLookup).length === 2 && tools.some(({ name }) => name === "search_rules"),
+        "ожидались два поиска по меню и одно правило"),
+      fail(cards.length === 3, "ожидались три карточки"),
+      fail(cards.filter((card) => card.category === "Горячие блюда" && card.priceKopecks <= 55_000 && has(card, "Курица", false)).length === 2, "нет двух горячих с курицей в бюджете"),
+      fail(cards.some(({ category, priceKopecks }) => category === "Напитки" && priceKopecks <= 20_000), "нет напитка в бюджете"),
+      fail(/не\s+спи[сш]|без списания/iu.test(text), "нет ответа о демо-оплате"),
+    ),
+  }],
+  [{
+    question: "Подбери по одному варианту из пяти разделов: суп, горячее, напиток, десерт и пицца.",
+    check: ({ cards, tools }) => first(
+      fail(tools.length === 5 && tools.every(isMenuLookup), "ожидались пять поисков по меню"),
+      fail(cards.length === 5 && new Set(cards.map(({ category }) => category)).size === 5, "ожидалось по одной карточке из пяти разделов"),
+    ),
+  }],
+];
+
 function median(values: number[]) {
   const sorted = [...values].sort((left, right) => left - right);
   const middle = (sorted.length - 1) / 2;
   return (sorted[Math.floor(middle)] + sorted[Math.ceil(middle)]) / 2;
 }
 
+function budgetOrder(maxRubles: number, categories: string[], strict = false) {
+  return ({ cards, tools }: Reply) => first(
+    fail(tools.some(({ name }) => name === "assemble_order"), "общий бюджет не передан в подбор комплекта"),
+    fail(cards.length === categories.length && categories.every((category) => cards.some((card) => card.category === category)),
+      "карточки не покрывают все части заказа"),
+    fail(cards.reduce((total, { priceKopecks }) => total + priceKopecks, 0) <= maxRubles * 100 - Number(strict), "сумма превышает бюджет"),
+  );
+}
+
+const mealCategories = ["Супы и салаты", "Горячие блюда", "Напитки"];
+const orderBudgetDialogs: Step[][] = [
+  [
+    { question: "Собери обед из супа, горячего и напитка до 1000 ₽ на всё.", check: budgetOrder(1000, mealCategories) },
+    { question: "А теперь такой же комплект, но весь до 850 ₽.", check: budgetOrder(850, mealCategories) },
+  ],
+  [{ question: "Подбери суп, горячее с курицей до 500 ₽ и напиток до 150 ₽. За всё не больше 850 ₽.", check: (reply) => first(
+    budgetOrder(850, mealCategories)(reply),
+    fail(reply.cards.some((card) => card.category === "Горячие блюда" && card.priceKopecks <= 50_000 && has(card, "Курица", false)), "не учтены условия для горячего"),
+    fail(reply.cards.some(({ category, priceKopecks }) => category === "Напитки" && priceKopecks <= 15_000), "напиток дороже 150 ₽"),
+  ) }],
+  [{ question: "Собери суп, горячее и напиток за 500 ₽ максимум на всё.", check: ({ text, cards, tools }) => first(
+    fail(tools.some(({ name }) => name === "assemble_order"), "общий бюджет не передан в подбор комплекта"),
+    fail(!cards.length && /не удалось собрать полный комплект/iu.test(text), "выдан неполный комплект или комплект дороже бюджета"),
+  ) }],
+  [{ question: "Собери заказ из пиццы и десерта, суммарно строго дешевле 900 ₽.", check: budgetOrder(900, ["Пицца", "Десерты"], true) }],
+  [{ question: "Собери заказ из пасты карбонара и напитка, суммарно до 600 ₽.", check: (reply) => first(
+    budgetOrder(600, ["Горячие блюда", "Напитки"])(reply),
+    fail(reply.cards.some(({ name }) => /карбонара/iu.test(name)), "указанное блюдо заменено другим"),
+  ) }],
+  [
+    { question: "Собери заказ: Паста карбонара и Клюквенный морс. Общий бюджет до 570 ₽.", check: (reply) => first(
+      budgetOrder(570, ["Горячие блюда", "Напитки"])(reply),
+      fail(reply.cards.some(({ name }) => name === "Клюквенный морс") && reply.cards.some(({ name }) => name === "Паста карбонара"), "точно названные позиции заменены"),
+      fail(/Итого 570 ₽/u.test(reply.text), "включительная граница должна принять ровно 570 ₽"),
+    ) },
+    { question: "А если за эти же две позиции хочу заплатить строго меньше 570 ₽?", check: ({ cards, text, tools }) => first(
+      fail(tools.some(({ name }) => name === "assemble_order"), "не сохранён контекст заказа"),
+      fail(!cards.length && /строго дешевле 570 ₽/u.test(text), "комплект ровно на границе нарушает строгое ограничение"),
+    ) },
+  ],
+  [{ question: "Собери заказ на двоих: один суп и два одинаковых напитка, общий бюджет 550 ₽.", check: (reply) => first(
+    budgetOrder(550, ["Супы и салаты", "Напитки"])(reply),
+    fail(/× 2/iu.test(reply.text) && reply.cards.reduce((sum, card) => sum + card.priceKopecks * (card.category === "Напитки" ? 2 : 1), 0) <= 55_000,
+      "цена двух порций не укладывается в бюджет или не указано количество"),
+  ) }],
+  [{ question: "Подскажи два напитка до 200 рублей каждый.", check: ({ cards, tools }) => first(
+    fail(tools.length === 1 && tools.every(isMenuLookup), "цена за позицию ошибочно принята за общий бюджет"),
+    fail(cards.length === 2 && cards.every(({ category, priceKopecks }) => category === "Напитки" && priceKopecks <= 20_000), "ожидались два напитка до 200 ₽ каждый"),
+  ) }],
+];
+
 const runsArgument = process.argv.indexOf("--runs");
 const runs = runsArgument > 0 ? Number(process.argv[runsArgument + 1]) : 1;
 const scopeMode = process.argv.includes("--scope");
-const selectedDialogs = scopeMode ? scopeDialogs : process.argv.includes("--catalog-lists") ? catalogListDialogs
+const selectedDialogs = scopeMode ? scopeDialogs : process.argv.includes("--multi-search") ? multiSearchDialogs
+  : process.argv.includes("--order-budget") ? orderBudgetDialogs
+  : process.argv.includes("--catalog-lists") ? catalogListDialogs
   : process.argv.includes("--exclusions") ? exclusionDialogs
   : process.argv.includes("--recommendations") ? recommendationDialogs : process.argv.includes("--grounding") ? groundingDialogs : dialogs;
 const env = readProjectEnvironment();

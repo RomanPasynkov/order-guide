@@ -97,7 +97,7 @@ export function ChatPage({
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const log = useRef<HTMLDivElement>(null);
   const hasPendingText = !!pendingText.trim();
 
   useEffect(() => () => inFlight.current?.abort(), []);
@@ -109,7 +109,7 @@ export function ChatPage({
     }
   }, [turns]);
   useEffect(() => {
-    if (turns.length || pendingQuestion) end.current?.scrollIntoView({ block: "nearest" });
+    if (log.current && (turns.length || pendingQuestion)) log.current.scrollTop = log.current.scrollHeight;
   }, [turns, pendingQuestion, pendingProducts, hasPendingText]);
 
   async function submit(text = draft) {
@@ -169,7 +169,7 @@ export function ChatPage({
     if (inFlight.current) return;
     setTurns([]);
     setError(null);
-    input.current?.focus();
+    input.current?.focus({ preventScroll: true });
   }
 
   const titleId = useId();
@@ -183,7 +183,7 @@ export function ChatPage({
     ],
   }] : turns;
   return (
-    <section className={`chat chat-${variant}`} aria-labelledby={titleId}>
+    <section className={variant === "page" ? "chat chat-page" : "chat"} aria-labelledby={titleId}>
       <header className="chat-header">
         <span className="chat-avatar" aria-hidden="true"><Icon name="spark" /></span>
         <div className="chat-title">
@@ -201,7 +201,7 @@ export function ChatPage({
           )}
         </div>
       </header>
-      <div className="chat-log" role="log" aria-label="Сообщения чата">
+      <div className="chat-log" ref={log} role="log" aria-label="Сообщения чата">
         {turns.length === 0 && !pending && (
           <div className="chat-start">
             <span className="chat-avatar" aria-hidden="true"><Icon name="spark" size={26} /></span>
@@ -252,7 +252,6 @@ export function ChatPage({
             </div>
           );
         })}
-        <div ref={end} />
       </div>
       <form className="chat-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         {error && <p className="chat-error" role="alert">{error}</p>}

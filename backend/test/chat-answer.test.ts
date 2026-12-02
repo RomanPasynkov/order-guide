@@ -140,9 +140,87 @@ function context(retriever = fakeRetriever()): ConsultantContext {
 
 const user = (content: string): ChatMessage[] => [{ role: "user", content }];
 
+test("an order keeps part filters and finds a cheaper alternative to fit the total", async () => {
+  const soup = dish("salmon-soup", "Сливочный суп", "Супы и салаты", 480, "Лосось, сливки");
+  const miso = dish("miso", "Мисо суп", "Супы и салаты", 280, "Тофу, вакаме");
+  const soda = dish("cola", "Кола", "Напитки", 140, "500 мл");
+  const retriever = fakeRetriever();
+  retriever.menu = async (query, filters) => {
+    assert.equal(query, "суп");
+    assert.deepEqual(filters?.categories, ["Супы и салаты"]);
+    return filters.sortByPrice ? [miso, soup] : [soup];
+  };
+  retriever.listMenu = (filters) => {
+    if (filters.categories?.[0] === "Напитки") return { items: [soda], totalMatches: 1 };
+    assert.equal(filters.maxPriceKopecks, 50_000);
+    assert.deepEqual(filters.includeGroups, ["Курица"]);
+    return { items: [teriyaki, nuggets], totalMatches: 2 };
+  };
+  const parts = [
+    { section: "Суп", categories: ["Супы и салаты"], query: "суп" },
+    { section: "Горячее", categories: ["Горячие блюда"], includeGroups: ["Курица"], priceLimit: { rubles: 500, comparison: "at_most" } },
+    { section: "Напитки", categories: ["Напитки"], quantity: 2 },
+  ];
+  const { model } = scriptedModel([() => toolCall("assemble_order", { totalBudget: { rubles: 1060 }, parts })],
+    async () => assert.fail("The backend must calculate and format total prices"));
+  const emitted: string[][] = [];
+  const { reply } = await consult(model, user("Собери заказ до 1060 ₽."), {
+    ...context(retriever), categories: [...categories, "Супы и салаты", "Напитки"],
+  }, undefined, (products) => emitted.push(products.map(({ id }) => id)));
+  assert.deepEqual(emitted, [["miso", "teriyaki", "cola"]]);
+  const text = reply?.blocks.find(({ type }) => type === "text")?.text;
+  assert.match(text ?? "", /Кола × 2 — 280 ₽/u);
+  assert.match(text ?? "", /Итого 1[\s\u00a0]059 ₽/u);
+});
+
+test("a strict total rejects a bundle at the limit without publishing over-budget cards", async () => {
+  const retriever = fakeRetriever();
+  retriever.listMenu = () => ({ items: [nuggets], totalMatches: 1 });
+  const parts = [{ section: "Горячее", categories: ["Горячие блюда"], quantity: 2 }];
+  for (const strict of [true, undefined]) {
+    const { model } = scriptedModel([() => toolCall("assemble_order", { totalBudget: { rubles: 860, strict }, parts })]);
+    const { reply } = await consult(model, user("Собери заказ на двоих."), context(retriever));
+    const products = reply?.blocks.find(({ type }) => type === "products")?.products;
+    const text = reply?.blocks.find(({ type }) => type === "text")?.text ?? "";
+    if (strict) {
+      assert.equal(products, undefined);
+      assert.match(text, /строго дешевле 860 ₽.*стоит 860 ₽/u);
+    } else {
+      assert.deepEqual(products?.map(({ id }) => id), ["nuggets"]);
+      assert.match(text, /Итого 860 ₽/u);
+    }
+  }
+});
+
+test("a follow-up picks one card per category only from the latest selection", async () => {
+  const miso = dish("miso", "Мисо суп", "Супы и салаты", 280, "Тофу, вакаме");
+  const kimchi = dish("kimchi", "Кимчи суп", "Супы и салаты", 299, "Тофу, соус кимчи");
+  const juice = dish("juice", "Сок", "Напитки", 240, "Яблоко");
+  const retriever = fakeRetriever();
+  retriever.products = (ids) => ids.flatMap((id) => [pizza, miso, kimchi, juice].find((product) => product.id === id) ?? []);
+  retriever.menu = async () => assert.fail("The follow-up must not search the catalog");
+  retriever.listMenu = () => assert.fail("The follow-up must not list the catalog");
+  const { model } = scriptedModel([({ tools }) => {
+    const pick = tools.find(({ function: { name } }) => name === "pick_from_selection");
+    assert.deepEqual(pick?.function.parameters.properties, {
+      productIds: { type: "array", items: { type: "string", enum: ["miso", "kimchi", "juice"] }, description: "По одному ID из каждой представленной категории." },
+    });
+    return toolCall("pick_from_selection", { productIds: ["pizza", "kimchi", "miso"] });
+  }], async () => assert.fail("The reply uses the selected cards directly"));
+  const { reply, trace } = await consult(model, [
+    { role: "user", content: "Покажи пиццу." },
+    { role: "assistant", content: "Пицца Куриная.", productIds: ["pizza"] },
+    { role: "user", content: "Посоветуй суп и напиток." },
+    { role: "assistant", content: "Вот супы и напитки.", productIds: ["miso", "kimchi", "juice"] },
+    { role: "user", content: "из всего посоветуй что-то одно от каждой категории" },
+  ], context(retriever));
+  const products = reply?.blocks.find(({ type }) => type === "products")?.products;
+  assert.deepEqual(products?.map(({ id }) => id), ["kimchi", "juice"]);
+  assert.equal(trace.modelCalls, 1);
+});
+
 test("one selected search publishes ranked cards before the text call", async () => {
   const menu = toolCall("search_menu", { query: "куриное горячее", categories: ["Горячие блюда"], priceLimit: { rubles: 550, comparison: "at_most" }, includeGroups: ["Курица"], showCards: true });
-  const ignored = toolCall("search_rules", { query: "оплата" });
   const retriever = fakeRetriever();
   const searches: { query: string; filters: Parameters<Retriever["menu"]>[1] }[] = [];
   retriever.menu = async (query, filters) => {
@@ -150,7 +228,7 @@ test("one selected search publishes ranked cards before the text call", async ()
     return [schnitzel, teriyaki, nuggets];
   };
   const emitted: string[][] = [];
-  const { model, calls } = scriptedModel([() => ({ content: "", toolCalls: [...menu.toolCalls, ...ignored.toolCalls] })],
+  const { model, calls } = scriptedModel([() => menu],
     async (messages, _signal, options) => {
       assert.deepEqual(emitted, [["schnitzel", "teriyaki", "nuggets"]]);
       const input = JSON.parse(messages[1].content);
@@ -176,12 +254,61 @@ test("one selected search publishes ranked cards before the text call", async ()
   assert.equal(calls[0].toolChoice, "required");
 });
 
+test("a compound request keeps each lookup and forwards menu cards and rules together", async () => {
+  const retriever = fakeRetriever();
+  retriever.menu = async () => [schnitzel, teriyaki, nuggets];
+  retriever.listMenu = (filters) => {
+    assert.deepEqual(filters.excludeProductIds, ["carbonara"]);
+    return { items: [schnitzel, sauce], totalMatches: 2 };
+  };
+  const calls = [
+    ...toolCall("search_menu", { query: "горячее", showCards: true, limit: 1 }).toolCalls,
+    ...toolCall("list_menu", { categories: ["Добавки и соусы"], limit: 1, excludeShown: true }).toolCalls,
+    ...toolCall("search_rules", { query: "оплата" }).toolCalls,
+  ];
+  const streamed: string[][] = [];
+  const { model } = scriptedModel([() => ({ content: "", toolCalls: calls })], async (messages) => {
+    assert.deepEqual(streamed, [["schnitzel", "sauce"]]);
+    const { sections } = JSON.parse(messages[1].content);
+    assert.deepEqual(sections.map(({ products }: { products: { name: string }[] }) => products.map(({ name }) => name)),
+      [["Шницель"], ["Соевый соус"], []]);
+    assert.deepEqual(sections[2].references, [{ title: "Демо-оплата", text: "Деньги не списываются." }]);
+    return { text: "Шницель и соевый соус. Деньги не списываются." };
+  });
+  const { trace } = await consult(model, [
+    { role: "user", content: "Покажи пасту." },
+    { role: "assistant", content: "Паста карбонара.", productIds: ["carbonara"] },
+    { role: "user", content: "Хочу горячее, соус и подробнее про оплату." },
+  ], context(retriever), undefined, (products) => streamed.push(products.map(({ id }) => id)));
+  assert.deepEqual(trace.tools.map(({ name }) => name), ["search_menu", "list_menu", "search_rules"]);
+  assert.equal(trace.modelCalls, 2);
+});
+
+test("compound plans deduplicate lookups and cap the result at five times three cards", async () => {
+  const retriever = fakeRetriever();
+  retriever.menu = async (query) => {
+    retriever.queries.push(query);
+    return Array.from({ length: 4 }, (_, index) => ({ ...schnitzel, id: `${query}-${index}` }));
+  };
+  const calls = Array.from({ length: 6 }, (_, index) => toolCall("search_menu", {
+    query: `часть ${index}`, showCards: true, limit: 10,
+  }).toolCalls[0]);
+  calls.splice(1, 0, toolCall("search_menu", { limit: 1, showCards: true, query: "часть 0" }).toolCalls[0]);
+  const { model } = scriptedModel([() => ({ content: "", toolCalls: calls })]);
+  const { reply } = await consult(model, user("Покажи разные варианты."), context(retriever));
+  assert.deepEqual(retriever.queries, ["часть 0", "часть 1", "часть 2", "часть 3", "часть 4"]);
+  const cards = reply?.blocks.find((block) => block.type === "products")?.products;
+  assert.equal(cards?.length, 15);
+  assert.ok(cards?.every(({ id }) => !id.endsWith("-3")));
+});
+
 test("the displayed count defaults to three and increases only on an explicit request", async () => {
   const scenarios = [
     ["Посоветуй пиццу", 3],
     ["Предложи до 550 рублей что-нибудь горячее", 3],
     ["Покажи не больше двух вариантов", 2],
     ["Подбери 4 разных блюда", 4],
+    ["Подскажи два напитка до 200 рублей каждый", 2, 3],
     ["Покажи пять разных пицц", 5],
     ["Дай десять вариантов горячего", 10],
     ["Покажи 15 вариантов", 10],
@@ -373,7 +500,7 @@ test("the chat route validates history, passes card IDs and reports unusable mod
     method: "POST", url: "/api/chat",
     payload: { messages: [
       { role: "user", content: "Привет" },
-      { role: "assistant", content: "Здравствуйте!", productIds: ranked.slice(0, 5).map(({ id }) => id) },
+      { role: "assistant", content: "Здравствуйте!", productIds: Array.from({ length: 15 }, (_, index) => `item-${index}`) },
       { role: "user", content: "Деньги спишут?" },
     ] },
   });

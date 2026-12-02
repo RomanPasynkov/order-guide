@@ -43,6 +43,8 @@ export const CHAT_REPLY_CONTEXT_LIMIT = 12000;
 export const CHAT_HISTORY_TURNS = 6;
 export const CHAT_PRODUCT_LIMIT = 3;
 export const MAX_CHAT_PRODUCTS = 10;
+export const MAX_CHAT_LOOKUPS = 5;
+export const MAX_CHAT_HISTORY_PRODUCTS = MAX_CHAT_LOOKUPS * CHAT_PRODUCT_LIMIT;
 
 export interface ChatMessage {
   role: "user" | "assistant";
